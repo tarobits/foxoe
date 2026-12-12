@@ -1,0 +1,74 @@
+name: Release frontend
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to build
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-frontend-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Check public build inputs
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          if list(Path('.').glob('.env*')) or any(k.startswith('VITE_') for k in os.environ):
+              raise SystemExit('Release builds must not receive deployment environment settings')
+          PY
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: python -m venv .venv
+      - run: sudo apt-get update && sudo apt-get install -y libhidapi-libusb0 fonts-dejavu-core
+      - run: .venv/bin/python -m pip install -c requirements.lock '.[device,test]'
+      - run: npm run check:python
+      - run: .venv/bin/python -m pytest -q
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - run: python -m scripts.package_frontend --tag "$RELEASE_TAG"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-frontend
+          path: dist/release/foxoe-frontend.zip
+          retention-days: 1
+  upload:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-frontend
+      - name: Attach verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft == false' | grep -qx true
+          gh release upload "$RELEASE_TAG" foxoe-frontend.zip

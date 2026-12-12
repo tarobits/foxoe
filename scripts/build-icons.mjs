@@ -1,3 +1,4 @@
+/** Generate browser and device artwork from trusted vectors, then fingerprint the complete extension payload. */
 // Rasterize trusted vector assets at build time. The Pi runtime only needs Pillow.
 import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -11,7 +12,9 @@ import * as icons from '@heroicons/vue/24/outline';
 const require = createRequire(import.meta.url);
 const root = new URL('../', import.meta.url);
 await initWasm(await readFile(require.resolve('@resvg/resvg-wasm/index_bg.wasm')));
+/** Create a generated-asset directory relative to the repository, independent of shell working directory. */
 const directory = async path => mkdir(new URL(path, root), { recursive: true });
+/** Rasterize a vector at the requested width and release both WASM objects after writing. */
 async function png(svg, size, destination) {
   const renderer = new Resvg(svg, { fitTo: { mode: 'width', value: size }, font: { loadSystemFonts: false } });
   const image = renderer.render();
@@ -36,9 +39,11 @@ for (const [name, componentName] of Object.entries(catalog)) {
 await writeFile(new URL('public/heroicons.svg', root), `<svg xmlns="http://www.w3.org/2000/svg">${symbols.join('')}</svg>`);
 // Fingerprint all packaged extension files, not only the display version.
 const hash = createHash('sha256');
+/** Hash sorted relative extension paths and bytes while excluding self-referential build markers. */
 async function fingerprint(path = '') {
   for (const entry of (await readdir(new URL(`extension/${path}`, root), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const name = path + entry.name;
+    if (entry.name === '.DS_Store') continue;
     if (['build.js', 'build.json', 'build-content.js'].includes(name)) continue;
     if (entry.isDirectory()) await fingerprint(name + '/');
     else if (entry.isFile()) { hash.update(name + '\0'); hash.update(await readFile(new URL(`extension/${name}`, root))); }

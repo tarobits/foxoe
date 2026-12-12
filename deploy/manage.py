@@ -22,9 +22,18 @@ import tarfile
 import tempfile
 import time
 import tomllib
+from typing import Literal, overload
 import urllib.error
 import urllib.request
 import uuid
+
+if __package__:
+    from . import assets, retention
+    from .i18n import tr, configure
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from deploy import assets, retention
+    from deploy.i18n import tr, configure
 
 
 REPOSITORY = 'https://github.com/tarobits/foxoe.git'
@@ -33,22 +42,29 @@ UNIT = 'foxoe.service'
 
 
 class DeploymentError(Exception):
+    """A deployment precondition or lifecycle failure suitable for a translated CLI error."""
     pass
 
 
 class NoRelease(DeploymentError):
+    """No published release is eligible for the selected channel."""
     pass
 
 
 def semver(tag):
+    """Parse a v-prefixed release tag into a sortable SemVer precedence tuple.
+
+    Build metadata does not affect precedence. Numeric prerelease identifiers
+    compare numerically and may not contain leading zeroes.
+    """
     match = re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
                         r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
                         r'(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?', tag) if isinstance(tag, str) else None
     if not match:
-        raise DeploymentError('Release tags must use semantic versions, such as v1.0.0 or v1.1.0-beta.1.')
+        raise DeploymentError(tr('releaseTagsMustUseSemanticVersionsSuchAsV1'))
     identifiers = match[4].split('.') if match[4] else []
     if any(part.isdigit() and len(part) > 1 and part.startswith('0') for part in identifiers):
-        raise DeploymentError('Numeric prerelease identifiers cannot contain leading zeroes.')
+        raise DeploymentError(tr('numericPrereleaseIdentifiersCannotContainLeadingZeroes'))
     # Numeric prerelease identifiers sort before text; a final release sorts
     # above every prerelease of that version. Build metadata has no precedence.
     return (*map(int, match.group(1, 2, 3)), 0 if identifiers else 1,
@@ -56,13 +72,18 @@ def semver(tag):
 
 
 def published_release(repository, version=None, channel='stable'):
+    """Select the highest eligible published GitHub release, or an exact requested tag.
+
+    Drafts, malformed versions and stable-channel prereleases are excluded.
+    Pagination is bounded; there is no fallback to a development branch.
+    """
     match = re.fullmatch(r'https://github\.com/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?', repository)
     if not match:
-        raise DeploymentError('Use an HTTPS github.com repository URL without credentials or query parameters.')
+        raise DeploymentError(tr('useAnHTTPSGithubComRepositoryURLWithoutCredentials'))
     if version:
         semver(version)
     if channel not in ('stable', 'beta'):
-        raise DeploymentError('Unknown release channel.')
+        raise DeploymentError(tr('unknownReleaseChannel'))
     candidates = []
     for page in range(1, 101):
         endpoint = '/tags/' + version if version else f'?per_page=100&page={page}'
@@ -74,16 +95,16 @@ def published_release(repository, version=None, channel='stable'):
                 result = json.load(response)
         except urllib.error.HTTPError as error:
             if error.code == 404:
-                raise DeploymentError('No published GitHub release found. Publish a release before installing.') from None
-            raise DeploymentError(f'GitHub release lookup failed (HTTP {error.code}); installation was not changed.') from None
+                raise DeploymentError(tr('noPublishedGitHubReleaseFoundPublishAReleaseBefore')) from None
+            raise DeploymentError(tr('gitHubReleaseLookupFailedHTTPInstallationWasNotChanged', p0=error.code)) from None
         releases = [result] if version else result
         if not isinstance(releases, list):
-            raise DeploymentError('Invalid GitHub release response.')
+            raise DeploymentError(tr('invalidGitHubReleaseResponse'))
         for release in releases:
             if not isinstance(release, dict):
-                raise DeploymentError('Invalid GitHub release response.')
+                raise DeploymentError(tr('invalidGitHubReleaseResponse'))
             if version and release.get('tag_name') != version:
-                raise DeploymentError('GitHub returned a different version than requested.')
+                raise DeploymentError(tr('gitHubReturnedADifferentVersionThanRequested'))
             try:
                 order = semver(release.get('tag_name'))
             except DeploymentError:
@@ -100,20 +121,22 @@ def published_release(repository, version=None, channel='stable'):
         if version or len(releases) < 100:
             break
     else:
-        raise DeploymentError('Too many release pages; select a version explicitly with --version.')
+        raise DeploymentError(tr('tooManyReleasePagesSelectAVersionExplicitlyWith'))
     if not candidates:
-        raise NoRelease(f'No published release is available for the {channel} channel.')
+        raise NoRelease(tr('noPublishedReleaseIsAvailableForTheChannel', p0=channel))
     return max(candidates, key=lambda item: semver(item['tag_name']))
 
 
 def newer_release(current, candidate):
+    """Compare release precedence, raising DeploymentError for an explicit downgrade."""
     installed, available = semver(current), semver(candidate)
     if available < installed:
-        raise DeploymentError(f'Refusing downgrade from {current} to {candidate}.')
+        raise DeploymentError(tr('refusingDowngradeFromTo', p0=current, p1=candidate))
     return available > installed
 
 
 def validate_release(release, tag):
+    """Require the checkout's package versions and dated changelog to match its tag."""
     version = tag[1:]
     python = tomllib.loads((release / 'pyproject.toml').read_text())
     javascript = json.loads((release / 'package.json').read_text())
@@ -126,19 +149,36 @@ def validate_release(release, tag):
     if conventional:
         python_versions.add(base + {'alpha': 'a', 'beta': 'b', 'rc': 'rc'}[conventional[1]] + conventional[2])
     if python.get('project', {}).get('version') not in python_versions or javascript.get('version') != version:
-        raise DeploymentError('Release tag and Python/JavaScript package versions do not match.')
+        raise DeploymentError(tr('releaseTagAndPythonJavaScriptPackageVersionsDoNot'))
     changelog = (release / 'CHANGELOG.md').read_text()
     if not re.search(r'^## \[' + re.escape(version) + r'\] - \d{4}-\d{2}-\d{2}\s*$', changelog, re.MULTILINE):
-        raise DeploymentError('Release is missing its dated CHANGELOG.md entry.')
+        raise DeploymentError(tr('releaseIsMissingItsDatedCHANGELOGMdEntry'))
 
 
-def run(*args, cwd=None, env=None, capture=False):
+@overload
+def run(*args, cwd=None, env=None, capture: Literal[True]) -> str:
+    """Run a checked subprocess; capture=True returns stripped text, otherwise None."""
+    ...
+
+@overload
+def run(*args, cwd=None, env=None, capture: Literal[False] = False) -> None:
+    """Run a checked subprocess; capture=True returns stripped text, otherwise None."""
+    ...
+
+@overload
+def run(*args, cwd=None, env=None, capture: bool) -> str | None:
+    """Run a checked subprocess; capture=True returns stripped text, otherwise None."""
+    ...
+
+def run(*args, cwd=None, env=None, capture: bool = False) -> str | None:
+    """Run a checked subprocess; capture=True returns stripped text, otherwise None."""
     result = subprocess.run([str(arg) for arg in args], cwd=cwd, env=env,
                             check=True, text=True, stdout=subprocess.PIPE if capture else None)
     return result.stdout.strip() if capture else None
 
 
 def atomic_json(path, value):
+    """Flush a JSON replacement to disk before atomically renaming it into place."""
     temporary = path.with_name(path.name + '.tmp')
     with open(temporary, 'w', encoding='utf-8') as output:
         json.dump(value, output)
@@ -149,31 +189,50 @@ def atomic_json(path, value):
 
 @contextmanager
 def locked(root):
+    """Hold the installation's nonblocking process lock and always release it on exit."""
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(root / 'deploy.lock', 'a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise DeploymentError('Another FoxOE install or update is running.') from None
+            raise DeploymentError(tr('anotherFoxOEInstallOrUpdateIsRunning')) from None
         try:
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def systemctl(*args, capture=False):
+@overload
+def systemctl(*args, capture: Literal[True]) -> str:
+    """Run a command against the invoking user's service manager, optionally capturing text."""
+    ...
+
+@overload
+def systemctl(*args, capture: Literal[False] = False) -> None:
+    """Run a command against the invoking user's service manager, optionally capturing text."""
+    ...
+
+@overload
+def systemctl(*args, capture: bool) -> str | None:
+    """Run a command against the invoking user's service manager, optionally capturing text."""
+    ...
+
+def systemctl(*args, capture: bool = False) -> str | None:
+    """Run a command against the invoking user's service manager, optionally capturing text."""
     return run('systemctl', '--user', *args, capture=capture)
 
 
 def checked_path(value):
+    """Resolve a CLI path spelling that can safely appear in the generated service unit."""
     path = Path(value).expanduser().absolute()
     # Keep generated systemd commands unambiguous, including specifier expansion.
     if not re.fullmatch(r'[A-Za-z0-9/_. -]+', str(path)):
-        raise DeploymentError('Installation paths may contain letters, digits, spaces, /, _, . and - only.')
+        raise DeploymentError(tr('installationPathsMayContainLettersDigitsSpacesAndOnly'))
     return path
 
 
 def service_text(root):
+    """Render the per-user service with separate persistent data and append-only logs."""
     return f'''# Managed by FoxOE installer. Keep custom settings in foxoe.service.d/.
 [Unit]
 Description=Fox Operating Environment
@@ -199,13 +258,14 @@ WantedBy=default.target
 
 
 def prerequisites():
+    """Require Git and an available user service manager without installing dependencies."""
     for command in ('git', 'systemctl'):
         if not shutil.which(command):
-            raise DeploymentError(f'Missing prerequisite: {command}. Ask an administrator to run setup-system.sh --user <kiosk-user>.')
+            raise DeploymentError(tr('missingPrerequisiteAskAnAdministratorToRunSetupSystem', p0=command))
     try:
         systemctl('show-environment', capture=True)
     except subprocess.CalledProcessError:
-        raise DeploymentError('The user service manager is unavailable. Log in directly as the kiosk user after administrator setup.') from None
+        raise DeploymentError(tr('theUserServiceManagerIsUnavailableLogInDirectly')) from None
 
 
 def check_install_port():
@@ -216,7 +276,7 @@ def check_install_port():
             probe.bind(('127.0.0.1', 8765))
         except OSError as error:
             if error.errno == errno.EADDRINUSE:
-                raise DeploymentError("Port 127.0.0.1:8765 is already in use. Identify the listener with ss -ltnp 'sport = :8765' before retrying; no service was stopped.") from None
+                raise DeploymentError(tr('port1270018765IsAlreadyIn')) from None
             raise
 
 
@@ -235,7 +295,7 @@ def build_environment(root):
     architecture = {'aarch64': 'arm64', 'arm64': 'arm64', 'armv7l': 'armv7l',
                     'x86_64': 'x64'}.get(platform.machine())
     if not architecture:
-        raise DeploymentError('Install Node.js 22.18+ and npm for this architecture first.')
+        raise DeploymentError(tr('installNodeJs2218AndNpmForThis'))
     name = f'node-v{NODE_VERSION}-linux-{architecture}.tar.xz'
     base = f'https://nodejs.org/dist/v{NODE_VERSION}/'
     node_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -249,21 +309,27 @@ def build_environment(root):
         with open(archive, 'rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         if checksums.get(name) != digest:
-            raise DeploymentError('Node download checksum mismatch; nothing installed.')
+            raise DeploymentError(tr('nodeDownloadChecksumMismatchNothingInstalled'))
         with tarfile.open(archive) as bundle:
             # Python 3.11 security backports provide data_filter. Never fall back
             # to unrestricted extraction on older/unpatched runtimes.
             if not hasattr(tarfile, 'data_filter'):
-                raise DeploymentError('Update Python 3.11 security packages before installing Node.')
+                raise DeploymentError(tr('updatePython311SecurityPackagesBeforeInstallingNode'))
             bundle.extractall(work, filter='data')
         extracted = work / name.removesuffix('.tar.xz')
         if node_dir.exists():
-            raise DeploymentError(f'Broken managed Node installation: {node_dir}. Repair it before retrying.')
+            raise DeploymentError(tr('brokenManagedNodeInstallationRepairItBeforeRetrying', p0=node_dir))
         extracted.rename(node_dir)
     return env
 
 
-def prepare_release(root, repository, tag, env):
+def prepare_release(root, repository, tag, env, selected=None):
+    """Stage an exact tag, isolated Python environment and verified runtime assets.
+
+    A supplied build environment explicitly selects local frontend compilation.
+    Otherwise published assets must match the fetched revision and source; failures
+    remove only the newly created release directory before activation begins.
+    """
     releases = root / 'releases'
     releases.mkdir(exist_ok=True)
     release = releases / uuid.uuid4().hex
@@ -279,14 +345,34 @@ def prepare_release(root, repository, tag, env):
         commit = run('git', 'rev-parse', 'HEAD', cwd=release, capture=True)
         for name in ('pyproject.toml', 'package-lock.json', 'foxoe/server.py', 'deploy/manage.py'):
             if not (release / name).is_file():
-                raise DeploymentError(f'Repository is empty or missing required file: {name}.')
+                raise DeploymentError(tr('repositoryIsEmptyOrMissingRequiredFile', p0=name))
         validate_release(release, tag)
         run(sys.executable, '-m', 'venv', release / '.venv')
-        run(release / '.venv/bin/python', '-m', 'pip', 'install', '-e', '.[device]', cwd=release)
-        run('npm', 'ci', '--include=dev', '--no-audit', '--no-fund', cwd=release, env=env)
-        run('npm', 'run', 'build', cwd=release, env=env)
+        constraints = ['-c', 'requirements.lock'] if (release / 'requirements.lock').is_file() else []
+        run(release / '.venv/bin/python', '-m', 'pip', 'install', *constraints, '-e', '.[device]', cwd=release)
+        if env is not None:
+            run('npm', 'ci', '--include=dev', '--no-audit', '--no-fund', cwd=release, env=env)
+            run('npm', 'run', 'build', cwd=release, env=env)
+        else:
+            try:
+                with tempfile.TemporaryDirectory(dir=root) as temporary:
+                    temporary = Path(temporary)
+                    archive = temporary / assets.ASSET
+                    assets.download(selected, archive)
+                    staged = temporary / 'assets'
+                    assets.unpack(archive, staged, commit, tag[1:])
+                    assets.validate_source(staged, release)
+                    for directory in ('dist', 'extension', 'foxoe/assets/icons'):
+                        target = release / directory
+                        if target.is_symlink():
+                            raise assets.AssetError('invalid')
+                        if target.exists():
+                            shutil.rmtree(target)
+                        shutil.copytree(staged / directory, target)
+            except assets.AssetError as error:
+                raise DeploymentError(tr('releaseAssetsAreMissingOrInvalidRetryAfterThe')) from error
         if not (release / 'dist/index.html').is_file():
-            raise DeploymentError('Build did not produce the dashboard.')
+            raise DeploymentError(tr('buildDidNotProduceTheDashboard'))
         return release, {'repository': repository, 'version': tag, 'commit': commit}
     except BaseException:
         if release.exists():
@@ -295,6 +381,7 @@ def prepare_release(root, repository, tag, env):
 
 
 def switch(root, target):
+    """Atomically replace the current-release symlink with a prepared target."""
     temporary = root / 'current.next'
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(target)
@@ -305,7 +392,7 @@ def replace_extension(root, source):
     """Keep Chromium's canonical directory stable across releases and rollback."""
     target = root / 'extension'
     if target.exists() and (target.is_symlink() or not (target / '.foxoe-managed').is_file()):
-        raise DeploymentError('The extension directory is not managed by FoxOE; no files were replaced.')
+        raise DeploymentError(tr('theExtensionDirectoryIsNotManagedByFoxOENo'))
     staged = Path(tempfile.mkdtemp(prefix='extension-stage-', dir=root))
     retired = root / ('extension-retired-' + uuid.uuid4().hex)
     try:
@@ -328,6 +415,7 @@ def replace_extension(root, source):
 
 
 def extension_ready(root):
+    """Record the fingerprint installed in Chromium's stable extension directory."""
     build_path = root / 'extension/build.json'
     build = json.loads(build_path.read_text()).get('build') if build_path.is_file() else None
     atomic_json(root / 'extension-ready.json', {'build': build})
@@ -338,33 +426,39 @@ def healthy(root, timeout=30):
     deadline = time.monotonic() + timeout
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     expected = str((root / 'current').resolve())
-    last_problem = 'the service has no running process'
+    last_problem = tr('healthNoProcess')
     while time.monotonic() < deadline:
         try:
             pid = systemctl('show', UNIT, '--property=MainPID', '--value', capture=True)
-            last_problem = 'the service has no running process'
+            last_problem = tr('healthNoProcess')
             if int(pid) > 0:
                 with opener.open('http://127.0.0.1:8765/api/health', timeout=2) as response:
                     status = json.load(response)
                 if not isinstance(status, dict):
-                    last_problem = 'the health endpoint returned an invalid response'
+                    last_problem = tr('healthInvalid')
                 elif status.get('pid') == int(pid) and status.get('release') == expected:
                     with opener.open('http://127.0.0.1:8765/', timeout=2) as response:
                         if response.status == 200:
                             return
                 else:
-                    last_problem = 'port 8765 responded from a different process or release'
+                    last_problem = tr('healthOther')
         except urllib.error.HTTPError as error:
-            last_problem = f'the HTTP check returned status {error.code}'
+            last_problem = tr('healthHTTP', status=error.code)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             # Response bodies/exception text may contain unrelated applications'
             # data. Report only the failure category and the private log path.
-            last_problem = f'the health check failed ({type(error).__name__})'
+            last_problem = tr('healthFailed', kind=type(error).__name__)
         time.sleep(.5)
-    raise DeploymentError(f'FoxOE did not become healthy within {timeout:g} seconds: {last_problem}. Service output: {root}/logs/service.log')
+    raise DeploymentError(tr('foxOEDidNotBecomeHealthyWithinSecondsServiceOutput', p0=format(timeout, 'g'), p1=last_problem, p2=root))
 
 
 def recover(root):
+    """Restore a journaled activation's previous data, extension and release.
+
+    Stop the service before restoring and retain failed data for diagnosis. The
+    pending journal is removed only after the previous deployment is healthy and
+    its installation metadata has been restored.
+    """
     journal_path = root / 'pending.json'
     if not journal_path.exists():
         return
@@ -400,17 +494,24 @@ def recover(root):
 
 
 def activate(root, release, config):
+    """Snapshot stopped state, journal the activation and switch to a prepared release.
+
+    Health and installation metadata must succeed before removing pending.json,
+    which is the commit point. Earlier failures invoke recovery; retention-record
+    failure after that point does not roll back a healthy deployment.
+    """
     previous = (root / 'current').resolve() if (root / 'current').is_symlink() else None
     config_path = root / 'installation.json'
     old_config = json.loads(config_path.read_text()) if config_path.exists() else None
     manage_extension = (release / 'extension').is_dir()
     had_extension = (root / 'extension').exists()
     if manage_extension and (root / 'extension').is_symlink():
-        raise DeploymentError('The extension directory must not be a symlink.')
+        raise DeploymentError(tr('theExtensionDirectoryMustNotBeASymlink'))
     if manage_extension and had_extension and not (root / 'extension/.foxoe-managed').is_file():
-        raise DeploymentError('The extension directory is not managed by FoxOE; no files were replaced.')
+        raise DeploymentError(tr('theExtensionDirectoryIsNotManagedByFoxOENo'))
     backup = root / 'backups' / uuid.uuid4().hex
     backup.mkdir(parents=True)
+    atomic_json(backup / 'activation.json', {'previous': str(previous) if previous else None, 'release': str(release)})
     # Fresh installs have no previous service to stop. Updates must still fail
     # closed if stopping the running service fails, before touching its data.
     if previous:
@@ -441,84 +542,148 @@ def activate(root, release, config):
     except BaseException:
         recover(root)
         raise
+    try:
+        retention.record(root, backup, previous, release, atomic_json)
+    except OSError:
+        print(tr('couldNotRecordRetentionMetadataThisDeploymentIsRetained'), file=sys.stderr)
+
+
+def check_plan(args, root, unit):
+    """Read-only discovery: deliberately before locks, recovery and directory creation."""
+    if args.recover or args.sync_extension:
+        raise DeploymentError(tr('checkCannotBeCombinedWithRecoveryOrExtensionSynchronization'))
+    if (root / 'pending.json').exists():
+        raise DeploymentError(tr('interruptedActivationNeedsRecoveryCheckDidNotChangeIt'))
+    installed = (root / 'installation.json').is_file()
+    if args.action == 'install' and (installed or unit.exists() or (root / 'data').exists()):
+        raise DeploymentError(tr('anInstallationOrUnmanagedDataAlreadyExists'))
+    if args.action == 'update' and (not installed or not unit.exists() or not (root / 'current').is_symlink()):
+        raise DeploymentError(tr('noCompleteManagedInstallationFound'))
+    prerequisites()
+    if not installed:
+        check_install_port()
+    config = json.loads((root / 'installation.json').read_text()) if installed else {'repository': args.repository}
+    channel = args.channel or config.get('channel', 'stable')
+    keep = args.keep_generations if args.keep_generations is not None else config.get('keep_generations', 5)
+    if type(keep) is not int or keep < 1:
+        raise DeploymentError(tr('keepAtLeastOneDeploymentGeneration'))
+    try:
+        selected = published_release(config['repository'], args.version, channel)
+    except NoRelease:
+        if not installed or args.version:
+            raise
+        print(tr('checkKeepsInstalledVersion', version=config['version'], channel=channel, keep=keep))
+        return
+    if installed and args.version:
+        newer_release(config['version'], selected['tag_name'])
+    if installed and semver(selected['tag_name']) <= semver(config['version']):
+        print(tr('checkKeepsInstalledVersion', version=config['version'], channel=channel, keep=keep))
+        return
+    if not args.build_frontend:
+        try:
+            assets.asset_metadata(selected)
+        except assets.AssetError as error:
+            raise DeploymentError(tr('releaseAssetsAreMissingOrInvalidRetryAfterThe')) from error
+    print(tr('releaseChannelDirectory', p0=selected['tag_name'], p1=channel, p2=root))
+    print(tr('frontendLocal') if args.build_frontend else tr('frontendDownload'))
+    print(tr('preparationRunsBeforeShutdownActivationSnapshotsDataSwitchesReleases'))
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    """Discover or check an installation, then serialize preparation, activation and retention."""
+    configure(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=tr('description'))
+    parser.add_argument('--language', choices=('en', 'de'), help=tr('language'))
     parser.add_argument('action', choices=('install', 'update'))
     parser.add_argument('--directory', default=str(Path.home() / '.local/share/foxoe'))
-    parser.add_argument('--repository', default=REPOSITORY, help='Install source; updates use the saved repository')
-    parser.add_argument('--version', help='Published tag, e.g. v1.0.0; default is highest eligible semantic version')
-    parser.add_argument('--channel', choices=('stable', 'beta'), help='Remembered update channel; defaults to stable on install')
-    parser.add_argument('--skip-system-deps', action='store_true', help='Compatibility option; system setup is always separate now')
-    parser.add_argument('--recover', action='store_true', help='Restore an interrupted activation without fetching an update')
-    parser.add_argument('--sync-extension', action='store_true', help='Prepare the stable extension directory for an existing installation without fetching an update')
+    parser.add_argument('--repository', default=REPOSITORY, help=tr('installSourceUpdatesUseTheSavedRepository'))
+    parser.add_argument('--version', help=tr('publishedTagEGV100DefaultIs'))
+    parser.add_argument('--channel', choices=('stable', 'beta'), help=tr('rememberedUpdateChannelDefaultsToStableOnInstall'))
+    parser.add_argument('--skip-system-deps', action='store_true', help=tr('compatibilityOptionSystemSetupIsAlwaysSeparateNow'))
+    parser.add_argument('--recover', action='store_true', help=tr('restoreAnInterruptedActivationWithoutFetchingAnUpdate'))
+    parser.add_argument('--build-frontend', action='store_true', help=tr('buildLocallyInsteadOfDownloadingReleaseAssets'))
+    parser.add_argument('--check', action='store_true', help=tr('showTheReleaseAndPrerequisitesWithoutChangingAnything'))
+    parser.add_argument('--keep-generations', type=int, help=tr('successfulDeploymentGenerationsToRetainDefault5Remembered'))
+    parser.add_argument('--sync-extension', action='store_true', help=tr('prepareTheStableExtensionDirectoryForAnExistingInstallation'))
     args = parser.parse_args(argv)
     if sys.version_info < (3, 11) or platform.system() != 'Linux':
-        parser.error('Use Raspberry Pi OS/Debian Linux with Python 3.11 or newer.')
+        parser.error(tr('useRaspberryPiOSDebianLinuxWithPython3'))
     if os.geteuid() == 0:
-        parser.error('Run as the kiosk user, without sudo. Administrators use setup-system.sh for system setup.')
+        parser.error(tr('runAsTheKioskUserWithoutSudoAdministratorsUse'))
     if args.action == 'update' and args.repository != REPOSITORY:
-        parser.error('Updates use the saved repository; source changes must be explicit in installation.json.')
+        parser.error(tr('updatesUseTheSavedRepositorySourceChangesMustBe'))
     root = checked_path(args.directory).resolve()
     checked_path(root)
     unit = Path.home() / '.config/systemd/user' / UNIT
+    if args.keep_generations is not None and args.keep_generations < 1:
+        parser.error(tr('keepAtLeastOneDeploymentGeneration'))
+    if args.check:
+        check_plan(args, root, unit)
+        return
     os.umask(0o077)
     with locked(root):
         if (root / 'pending.json').exists():
-            print('Recovering the interrupted activation…', flush=True)
+            print(tr('recoveringTheInterruptedActivation'), flush=True)
             recover(root)
             if not (root / 'installation.json').exists() and unit.exists() and unit.read_text() == service_text(root):
                 unit.unlink()
                 systemctl('daemon-reload')
         if args.recover:
-            print('Recovery complete; no update fetched.')
+            print(tr('recoveryCompleteNoUpdateFetched'))
             return
         installed = (root / 'installation.json').exists()
         if not installed and ((root / 'current').exists() or (root / 'current').is_symlink() or (root / 'data').exists()):
-            raise DeploymentError('Unmanaged data or release already exists in this directory. Choose an empty runtime directory.')
+            raise DeploymentError(tr('unmanagedDataOrReleaseAlreadyExistsInThisDirectory'))
         if args.action == 'install' and (installed or unit.exists()):
-            raise DeploymentError('FoxOE is already installed or foxoe.service exists. Use update.sh; no existing unit was changed.')
+            raise DeploymentError(tr('foxOEIsAlreadyInstalledOrFoxoeServiceExistsUse'))
         if args.action == 'update' and not installed:
-            raise DeploymentError('No managed installation found. Run install.sh first.')
+            raise DeploymentError(tr('noManagedInstallationFoundRunInstallShFirst'))
         if args.action == 'update' and (not (root / 'current').is_symlink() or not unit.exists()):
-            raise DeploymentError('Managed release or service is missing. Repair the installation before updating.')
+            raise DeploymentError(tr('managedReleaseOrServiceIsMissingRepairTheInstallation'))
         if args.sync_extension:
             if not installed:
-                raise DeploymentError('Install FoxOE before preparing its extension directory.')
+                raise DeploymentError(tr('installFoxOEBeforePreparingItsExtensionDirectory'))
             release = (root / 'current').resolve()
             if not (release / 'extension/build.json').is_file():
-                raise DeploymentError('This release does not support automatic extension updates.')
+                raise DeploymentError(tr('thisReleaseDoesNotSupportAutomaticExtensionUpdates'))
             replace_extension(root, release / 'extension')
             extension_ready(root)
-            print(f'Extension directory ready: {root}/extension')
+            print(tr('extensionDirectoryReadyExtension', p0=root))
             return
         if not installed:
             check_install_port()
         config = json.loads((root / 'installation.json').read_text()) if installed else {'repository': args.repository}
+        keep = args.keep_generations if args.keep_generations is not None else config.get('keep_generations', 5)
+        if type(keep) is not int or keep < 1:
+            raise DeploymentError(tr('keepAtLeastOneDeploymentGeneration'))
         channel = args.channel or config.get('channel', 'stable')
         try:
             selected = published_release(config['repository'], args.version, channel)
         except NoRelease:
             if not installed or args.version:
                 raise
-            atomic_json(root / 'installation.json', {**config, 'channel': channel})
-            print(f'No release available for {channel}; keeping {config["version"]}. Channel saved.')
+            atomic_json(root / 'installation.json', {**config, 'channel': channel, 'keep_generations': keep})
+            print(tr('noReleaseAvailableForKeepingChannelSaved', p0=channel, p1=config['version']))
             return
         if installed and not args.version and semver(selected['tag_name']) < semver(config['version']):
-            atomic_json(root / 'installation.json', {**config, 'channel': channel})
-            print(f'Channel saved: {channel}. Keeping {config["version"]} until a newer eligible release is published.')
+            atomic_json(root / 'installation.json', {**config, 'channel': channel, 'keep_generations': keep})
+            print(tr('channelSavedKeepingUntilANewerEligibleReleaseIs', p0=channel, p1=config['version']))
             return
         if installed and not newer_release(config['version'], selected['tag_name']):
-            if channel != config.get('channel', 'stable'):
-                atomic_json(root / 'installation.json', {**config, 'channel': channel})
-            print(f'FoxOE {config["version"]} is already installed; update channel: {channel}.')
+            if channel != config.get('channel', 'stable') or keep != config.get('keep_generations'):
+                atomic_json(root / 'installation.json', {**config, 'channel': channel, 'keep_generations': keep})
+            print(tr('foxOEIsAlreadyInstalledUpdateChannel', p0=config['version'], p1=channel))
             return
-        print(f'Preparing FoxOE {selected["tag_name"]}…', flush=True)
+        print(tr('preparingFoxOE', p0=selected['tag_name']), flush=True)
         prerequisites()
-        env = build_environment(root)
-        release, config = prepare_release(root, config['repository'], selected['tag_name'], env)
-        config['channel'] = channel
+        env = build_environment(root) if args.build_frontend else None
+        # Pass metadata separately only on the download path; local build remains
+        # compatible with release scripts that predate packaged assets.
+        if env is None:
+            release, config = prepare_release(root, config['repository'], selected['tag_name'], env, selected)
+        else:
+            release, config = prepare_release(root, config['repository'], selected['tag_name'], env)
+        config.update(channel=channel, keep_generations=keep)
         created_unit = False
         try:
             if not installed:
@@ -532,17 +697,22 @@ def main(argv=None):
                 systemctl('daemon-reload')
             activate(root, release, config)
             systemctl('enable', UNIT)
+            try:
+                retention.prune(root, keep)
+            except OSError:
+                print(tr('retentionCleanupFailedRetryingAfterTheNextSuccessfulUpdate'), file=sys.stderr)
         except BaseException:
             if created_unit and not (root / 'pending.json').exists() and not (root / 'installation.json').exists():
                 unit.unlink(missing_ok=True)
                 systemctl('daemon-reload')
             raise
-    print(f'FoxOE {config["version"]} ready at http://127.0.0.1:8765/ (commit {config["commit"][:12]}).')
-    print(f'Changelog: {root}/current/CHANGELOG.md')
-    print(f'Extension directory: {root}/extension')
+    print(tr('foxOEReadyAtHttp1270018765', p0=config['version'], p1=config['commit'][:12]))
+    print(tr('changelogCurrentCHANGELOGMd', p0=root))
+    print(tr('extensionDirectoryExtension', p0=root))
 
 
 def cancel_deployment(*_):
+    """Convert SIGTERM into the normal interruption cleanup and recovery path."""
     raise KeyboardInterrupt()
 
 
@@ -552,5 +722,5 @@ if __name__ == '__main__':
     try:
         main()
     except (DeploymentError, OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
-        print(f'FoxOE deployment failed: {error or "interrupted"}', file=sys.stderr)
+        print(tr('foxOEDeploymentFailed', p0=error or tr('interrupted')), file=sys.stderr)
         sys.exit(1)

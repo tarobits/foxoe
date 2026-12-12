@@ -26,3 +26,10 @@ foxoe = ["assets/icons/*.png", "icon_catalog.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.pyright]
+include = ["foxoe", "deploy", "scripts", "tests"]
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"

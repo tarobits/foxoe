@@ -22,13 +22,14 @@ application dependencies, or write application files into its home directory.
 Reboot once and reconnect the deck, then log in directly as that kiosk user and run:
 
 ```sh
-bash install.sh
+bash install.sh --channel beta
 ```
 
 Development uses `main`, but installation never deploys its untagged commits.
 The installer queries published GitHub releases, selects the highest eligible
-semantic version, fetches its exact Git tag, and builds it. The initial channel
-is `stable`. Draft releases, unpublished tags, and non-SemVer tags are excluded.
+semantic version and fetches its exact Git tag. It downloads the matching release
+archive instead of building the frontend. The default channel is `stable`; use
+`beta` while FoxOE has only prereleases. Draft releases, unpublished tags, and non-SemVer tags are excluded.
 If no eligible release exists, installation stops without installing an application.
 
 Options:
@@ -40,12 +41,25 @@ bash install.sh --directory "$HOME/foxoe-runtime"
 ```
 
 System setup is always separate. The old `--skip-system-deps` option remains a
-compatibility no-op. The installer prepares Python dependencies and the frontend
-toolchain entirely as the kiosk user. Supported Node.js
-and npm are reused; otherwise a pinned official Node.js 22 archive for ARMv7,
-ARM64, or x64 is downloaded over HTTPS and verified against its SHA-256 manifest.
-No Node installation is made system-wide. Builds require internet access to
-GitHub, npm, PyPI, and potentially nodejs.org and the OS package repositories.
+compatibility no-op. Python dependencies use the release's `requirements.lock`
+constraints and a separate virtual environment. Normal installation requires
+GitHub and PyPI access, but no Node.js or npm. The `foxoe-frontend.zip` release
+asset contains the dashboard, generated extension and Stream Deck icons, plus
+version, source commit and file checksums. The updater verifies GitHub's SHA-256
+digest, archive bounds, paths, source identity and extension fingerprint before
+activation. Missing or invalid assets stop preparation without stopping the service;
+there is no implicit local-build fallback.
+
+Use `--build-frontend` to build from source explicitly. Supported Node.js and npm
+are reused; otherwise a pinned official Node.js 22 archive for ARMv7, ARM64, or x64
+is downloaded and checksum-verified into the kiosk user's tools directory.
+This path also needs npm and potentially nodejs.org access.
+
+`--check` previews release selection, prerequisites and artifact metadata without
+creating a runtime directory, saving settings, downloading assets or recovering
+an interrupted activation. It does not prove that dependencies will install or
+hardware will work. `--language en` or `--language de` overrides the terminal locale
+for deployment messages, including system setup.
 
 The managed installation defaults to `~/.local/share/foxoe`:
 
@@ -55,7 +69,7 @@ The managed installation defaults to `~/.local/share/foxoe`:
 | `extension/` | Stable unpacked extension directory, updated and restored with the service |
 | `releases/` | Separate source, Python environment, and frontend build per deployment |
 | `data/` | Persistent dashboard configuration, images, and credentials |
-| `installation.json` | Repository, installed version/commit, and update channel |
+| `installation.json` | Repository, installed version/commit, channel and retention limit |
 | `backups/` | Data snapshots made while the service is stopped |
 | `logs/service.log` | Service output retained across failed fresh installations |
 | `service.env` | Optional operator-managed environment variables |
@@ -98,7 +112,8 @@ Use `--directory` on every invocation for a nondefault runtime directory.
 The updater uses the saved repository and never pulls `main`. Updates are run on
 demand; the scripts do not install a scheduled updater.
 
-The running release remains available during dependency installation and build.
+The running release remains available during source fetching, dependency
+installation and artifact download or optional build.
 Only activation stops the service: data is snapshotted, `current` is switched,
 and the new process and dashboard are checked. The probe verifies systemd's PID
 and release identity so another process on port 8765 cannot pass the health check.
@@ -201,11 +216,19 @@ errors include their last observed failure category. Logs survive rollback and
 are not automatically rotated; monitor their size. Systemd errors before the
 application starts may still require an administrator to inspect the journal.
 
-Old releases, data snapshots, and `failed-data-*` directories are retained for
-inspection. They can contain private credentials and are stored under the private
-runtime directory. No automatic retention deletion is performed; monitor disk
-space and remove only snapshots/releases you no longer need. Never delete the
-active release or files referenced by `pending.json`.
+After a successful activation, the updater keeps five recorded deployment
+generations by default. `--keep-generations N` (at least one) saves a different
+limit, even when already current; pruning occurs after the next successful
+activation. A generation pairs its data snapshot with the previous and new release
+identities, so the number of retained release directories can exceed N.
+
+Cleanup only removes recognized successful generations belonging to this runtime.
+It protects the active release, pending recovery, failed/incomplete generations
+and their release paths. Legacy backups without ownership metadata and
+`failed-data-*` directories are preserved for inspection. Cleanup errors warn and
+retry after a later successful update; they do not roll back a healthy deployment.
+These files may contain private credentials. Monitor space used by preserved
+failure evidence and never delete files referenced by `pending.json`.
 
 ## Service customization
 
@@ -228,8 +251,17 @@ For a release such as `v1.0.0`:
 1. Set `pyproject.toml`, `package.json`, and the package lock version to `1.0.0`.
 2. Move the applicable changelog entries into `## [1.0.0] - YYYY-MM-DD` using the
    actual release date; add a comparison link against the previous release.
-3. Validate the build and tests. Tag the reviewed commit `v1.0.0` on `main` and
+3. Follow the checks in [DEVELOPMENT.md](DEVELOPMENT.md) and the applicable
+   [hardware verification](HARDWARE_VERIFICATION.md). Tag the reviewed commit `v1.0.0` on `main` and
    publish a GitHub release for that tag with its changelog section as the notes.
+4. The `Release frontend` workflow tests and packages that exact tag, then attaches
+   `foxoe-frontend.zip`. Wait for this workflow to succeed before treating the
+   release as installable through the default download path. A manual workflow
+   dispatch accepts an existing published tag and does not overwrite existing assets.
+
+Release builds receive no deployment `.env` files or `VITE_*` variables. The build
+job has read-only repository permissions; only the separate artifact upload job
+can write release assets. See [DEVELOPMENT.md](DEVELOPMENT.md) for packaging details.
 
 For `v1.1.0-beta.1`, use `1.1.0-beta.1` in npm, `1.1.0b1` (or base `1.1.0`) in
 Python, and `## [1.1.0-beta.1] - YYYY-MM-DD` in the changelog. Mark the GitHub release

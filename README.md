@@ -32,7 +32,7 @@ frontend, not to run the built kiosk service.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[device,test]'
+.venv/bin/python -m pip install -c requirements.lock -e '.[device,test]'
 npm ci
 npm run build
 .venv/bin/python -m foxoe
@@ -58,15 +58,16 @@ sudo bash setup-system.sh --user kiosk
 Reboot once, reconnect the Stream Deck, and log in as the kiosk user. Then run:
 
 ```sh
-bash install.sh
+bash install.sh --channel beta
 ```
 
-The installer selects the newest stable semantic version published in
-[GitHub Releases](https://github.com/tarobits/foxoe/releases), builds it, and starts
+The installer selects the highest eligible semantic version published in
+[GitHub Releases](https://github.com/tarobits/foxoe/releases), downloads its verified
+dashboard, extension and Stream Deck artwork, and starts
 a user service. Installation and updates never require sudo access for the kiosk
 user. The separate administrator setup installs OS dependencies and configures
-USB access and boot startup. A private Node.js installation is used if the
-available Node version is too old. It
+USB access and boot startup. Node.js is unnecessary for normal installation or
+updates; `--build-frontend` opts into a local build. It
 requires Raspberry Pi OS/Debian with Python 3.11 or newer. An empty repository or
 one without a published release cannot be installed yet.
 
@@ -82,8 +83,13 @@ The selected channel is remembered after a successful update, or immediately if
 the installed version is already current. `beta` includes prereleases and final
 releases; `stable` excludes prereleases. Returning to stable waits for a release
 that catches up with the installed version; it does not downgrade your data.
-Updates build separately, preserve settings and credentials, and restore the
+Updates prepare separately, preserve settings and credentials, and restore the
 previous release and data snapshot if activation fails.
+
+Use `--check` for a read-only preview and `--language en` or `de` to override the
+terminal language. Successful deployment history defaults to five generations;
+`--keep-generations N` changes the remembered limit. Failed recovery evidence is
+preserved. See [development and tests](docs/DEVELOPMENT.md) for CI and local checks.
 
 See [deployment options and recovery](docs/DEPLOYMENT.md) and the
 [changelog](CHANGELOG.md). No release is published by these scripts.
