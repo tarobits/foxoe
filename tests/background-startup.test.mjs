@@ -12,13 +12,15 @@ async function browser(t, { failFirstProbe = false, failFirstInjection = false, 
   const storageReady = new Promise(resolve => { releaseStorage = resolve; });
   if (!holdStorage) releaseStorage();
   let timer = 0, probes = 0, injections = 0;
+  let focused = true;
+  const focusUpdates = [];
   const tab = { id: 7, active: true, windowId: 3, status: 'complete', url: 'http://127.0.0.1:8765/' };
   const storage = data => ({ async get() { await storageReady; return { ...data }; }, async set(value) { Object.assign(data, value); }, async remove(key) { delete data[key]; } });
   const chrome = {
     storage: { local: storage({ token: 'synthetic-test-credential' }), session: storage({ kioskTab: 7 }) },
     runtime: { onMessage: event(), onStartup: event(), getURL: path => `chrome-extension://foxoe/${path}` },
     tabs: { onActivated: event(), onUpdated: event(), onRemoved: event(), async get() { return { ...tab }; }, async query() { return [{ ...tab }]; }, async sendMessage(id, message) { posts.push(message); } },
-    windows: { onFocusChanged: event(), async get() { return { focused: true }; } },
+    windows: { onFocusChanged: event(), async get() { return { focused }; }, async update(id, options) { focusUpdates.push({ id, ...options }); focused = options.focused; } },
     scripting: { async executeScript(options) {
       if (!options.func) {
         if (++injections === 1 && failFirstInjection) throw new Error('Navigation interrupted injection');
@@ -41,7 +43,7 @@ async function browser(t, { failFirstProbe = false, failFirstInjection = false, 
     setTimeout: fn => { retries.set(++timer, fn); return timer; }, clearTimeout: id => retries.delete(id),
   });
   await import(`../extension/background.js?startup-test=${++sequence}`);
-  return { chrome, sockets, retries, posts, tab, releaseStorage, async authenticate(socket = sockets[0]) {
+  return { chrome, sockets, retries, posts, focusUpdates, tab, releaseStorage, blur() { focused = false; }, async authenticate(socket = sockets[0]) {
     socket.readyState = 1; socket.onopen();
     await socket.onmessage({ data: JSON.stringify({ type: 'configuration', config: { locale: 'en', apps: [] } }) });
     await settle();
@@ -57,6 +59,21 @@ test('concurrent startup events create only one authenticated browser connection
   assert.equal(b.sockets.length, 1);
   await b.authenticate();
   assert.ok(b.sockets[0].sent.some(message => message.type === 'context'));
+});
+
+test('Stream Deck input restores browser focus and still reaches the selected page', async t => {
+  const b = await browser(t);
+  await settle(); await b.authenticate();
+  const socket = b.sockets[0];
+  const context = socket.sent.findLast(message => message.type === 'context');
+  await socket.onmessage({ data: JSON.stringify({ type: 'ack', request: context.request, generation: 3 }) });
+  await settle();
+  b.blur();
+
+  await socket.onmessage({ data: JSON.stringify({ type: 'action', id: 'print', document: context.document, generation: 3 }) });
+
+  assert.deepEqual(b.focusUpdates, [{ id: 3, focused: true }]);
+  assert.ok(b.posts.some(message => message.type === 'action' && message.id === 'print'));
 });
 
 test('initial document failure retries automatically without saving dashboard settings', async t => {

@@ -1,7 +1,10 @@
+/** Bridge same-window page messages to the extension and own a replaceable, isolated Home toolbar. */
 (() => {
   if (globalThis.__foxoeBridge && globalThis.__foxoeBridge.build === globalThis.__foxoeBuild) return;
   globalThis.__foxoeBridge?.dispose?.();
+  /** Send a bridge-tagged response only to the current page origin. */
   const publish = message => window.postMessage({ ...message, source: 'foxoe:bridge' }, location.origin);
+  /** Accept only same-window SDK hello/layout messages before asking the worker to authorize them. */
   const onPageMessage = event => {
     if (event.source !== window || event.origin !== location.origin || event.data?.source !== 'foxoe:app') return;
     if (!['hello', 'layout'].includes(event.data.type)) return;
@@ -9,6 +12,7 @@
       .catch(() => publish({ type: 'connection', connected: false }));
   };
   window.addEventListener('message', onPageMessage);
+  /** Forward extension messages and refresh localized toolbar text on connection changes. */
   const onBridgeMessage = message => {
     publish(message);
     if (message.type === 'connection') home.textContent = chrome.i18n.getMessage('home');
@@ -46,6 +50,7 @@
   home.textContent = chrome.i18n.getMessage('home');
   toggle.setAttribute('aria-controls', home.id);
   let expanded = false;
+  /** Keep toolbar motion, accessible labels and hidden-button focusability in the same state. */
   const setExpanded = value => {
     expanded = value;
     toolbar.className = value ? 'toolbar open' : 'toolbar';
@@ -59,7 +64,9 @@
     setExpanded(false);
     void chrome.runtime.sendMessage({ type: 'home' }).catch(() => {});
   });
+  /** Collapse the toolbar on an outside pointer event without intercepting page input. */
   const onPointerDown = event => { if (expanded && !event.composedPath().includes(host)) setExpanded(false); };
+  /** Close an expanded toolbar on Escape and restore focus to its toggle. */
   const onKeyDown = event => {
     if (expanded && event.key === 'Escape') { setExpanded(false); toggle.focus(); }
   };
@@ -69,7 +76,8 @@
   toolbar.append(toggle, home);
   shadow.append(style, toolbar);
   if (location.href !== 'http://127.0.0.1:8765/') document.documentElement.append(host);
-  globalThis.__foxoeBridge = { build: globalThis.__foxoeBuild, dispose() {
+  globalThis.__foxoeBridge = { build: globalThis.__foxoeBuild, /** Remove listeners and toolbar nodes before a newer build takes over this document. */
+  dispose() {
     window.removeEventListener('message', onPageMessage);
     try { chrome.runtime.onMessage.removeListener(onBridgeMessage); } catch { /* Retired extension context. */ }
     document.removeEventListener('pointerdown', onPointerDown, true);

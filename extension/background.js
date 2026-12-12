@@ -1,3 +1,4 @@
+/** Own the authenticated service connection and route actions to the selected kiosk document. */
 import { HOME, allowedApp, validSender } from './protocol.js';
 import { BUILD } from './build.js';
 import { extensionUpdater } from './update.js';
@@ -20,6 +21,7 @@ let contextSequence = 0;
 let config = { apps: [], locale: 'en' };
 const requests = new Map();
 
+/** Restore an unambiguous dashboard tab without overriding a selection made during discovery. */
 async function selectHomeTab() {
   if (tabId != null) return;
   const tabs = (await chrome.tabs.query({})).filter(tab => tab.url === HOME);
@@ -29,16 +31,19 @@ async function selectHomeTab() {
   }
 }
 
+/** Send JSON only through an open service socket and report whether it was queued. */
 const send = message => {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(message));
   return true;
 };
+/** Deliver a message to the selected document ID, tolerating navigation or permission loss. */
 const post = async message => {
   if (tabId == null || !documentId) return false;
   try { await chrome.tabs.sendMessage(tabId, message, { documentId }); return true; } catch { return false; }
 };
 
+/** Retire the document generation and pending requests before any context change. */
 function invalidate() {
   clearTimeout(contextRetry);
   contextSequence++;
@@ -50,6 +55,7 @@ function invalidate() {
   requests.clear();
 }
 
+/** Schedule a retry bound to the current context sequence and socket identity. */
 function retryContext(sequence) {
   clearTimeout(contextRetry);
   const current = socket;
@@ -58,6 +64,10 @@ function retryContext(sequence) {
   }, 1000);
 }
 
+/** Resolve the active top-frame document and inject the bridge only after service acknowledgement.
+ * All asynchronous completions recheck the context sequence so navigation and
+ * later navigation cannot reactivate a retired document.
+ */
 async function refreshContext() {
   invalidate();
   const sequence = contextSequence;
@@ -89,6 +99,7 @@ async function refreshContext() {
   }
 }
 
+/** Coalesce simultaneous startup events into one connection attempt. */
 function connect() {
   if (connecting) return connecting;
   if (socket && [WebSocket.CONNECTING, WebSocket.OPEN].includes(socket.readyState)) return;
@@ -100,6 +111,7 @@ function connect() {
   return task;
 }
 
+/** Restore pairing and selection, then bind socket callbacks to that attempt's identity. */
 async function openSocket(attempt) {
   const stored = await chrome.storage.local.get(['token']);
   if (!stored.token) return;
@@ -149,7 +161,10 @@ async function openSocket(attempt) {
     } else if (['launch', 'browser', 'action'].includes(message.type)) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       const win = tab ? await chrome.windows.get(tab.windowId).catch(() => null) : null;
-      if (!tab?.active || !win?.focused || message.document !== documentId || message.generation !== generation) return;
+      if (!tab?.active || !win || message.document !== documentId || message.generation !== generation) return;
+      // Bring the kiosk back to the foreground when a physical deck press arrives.
+      // A focused-window change does not change the page document or its layout.
+      if (!win.focused) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
       if (message.type === 'action') await post(message);
       else if (message.type === 'launch') {
         const app = config.apps.find(item => item.id === message.id);
@@ -200,7 +215,8 @@ chrome.action.onClicked.addListener(async tab => {
   await connect(); await refreshContext();
 });
 chrome.tabs.onActivated.addListener(() => void refreshContext());
-chrome.windows.onFocusChanged.addListener(() => void refreshContext());
+// Window focus alone does not retire the selected document. Stream Deck input
+// can restore focus on demand without rebuilding the browser bridge context.
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (id === tabId && (change.status || change.url)) void refreshContext();
   else if (tabId == null && change.status === 'complete') void selectHomeTab().then(refreshContext);

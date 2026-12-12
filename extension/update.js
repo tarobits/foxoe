@@ -1,7 +1,9 @@
+/** Coordinate verified extension reloads with persistent attempt markers to prevent restart loops. */
 /** Reload only verified on-disk files. Persist the attempt before reloading so
  * a browser holding an old directory cannot enter an endless reload loop. */
 export function extensionUpdater(chrome, fetch, currentBuild, beforeReload = async () => {}) {
   let pending;
+  /** Coalesce reload checks and require the on-disk fingerprint to match the advertised build. */
   return function check(build) {
     if (!/^[a-f0-9]{64}$/.test(build || '') || build === currentBuild) return Promise.resolve(false);
     if (pending) return pending;
