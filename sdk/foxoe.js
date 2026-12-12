@@ -1,3 +1,4 @@
+/** Public page integration using same-origin messages; pages never receive the extension's service credential. */
 /** Browser-side API. Credentials stay in the extension, never in this page. */
 export function createDeck(target = window) {
   const pending = new Map();
@@ -6,6 +7,7 @@ export function createDeck(target = window) {
   let connected = false;
   let disposed = false;
 
+  /** Accept only same-window bridge messages and settle each acknowledged request once. */
   function receive(event) {
     if (event.source !== target || event.origin !== target.location.origin || event.data?.source !== 'foxoe:bridge') return;
     const message = event.data;
@@ -24,6 +26,7 @@ export function createDeck(target = window) {
   }
   target.addEventListener('message', receive);
 
+  /** Send a correlated layout operation with a five-second timeout and at most thirty-two pending requests. */
   function request(operation, layout) {
     if (disposed) return Promise.reject(new Error('deck_disposed'));
     if (!connected) return Promise.reject(new Error('deck_disconnected'));
@@ -41,6 +44,7 @@ export function createDeck(target = window) {
 
   target.postMessage({ source: 'foxoe:app', type: 'hello' }, target.location.origin);
   return {
+    /** Expose the latest bridge connection state without permitting callers to change it. */
     get connected() { return connected; },
     show: (layout) => request('show', layout),
     push: (layout) => request('push', layout),
@@ -48,8 +52,11 @@ export function createDeck(target = window) {
     pushScreen: (id) => request('pushScreen', id),
     updateButton: (id, changes) => request('update', { id, changes }),
     pop: () => request('pop'),
+    /** Subscribe to physical action events and return an unsubscribe function. */
     onAction(fn) { handlers.add(fn); return () => handlers.delete(fn); },
+    /** Subscribe to connection changes, immediately report current state and return cleanup. */
     onConnection(fn) { connections.add(fn); fn(connected); return () => connections.delete(fn); },
+    /** Retire the message listener, reject outstanding requests and clear all subscribers. */
     dispose() {
       disposed = true;
       connected = false;
@@ -60,6 +67,7 @@ export function createDeck(target = window) {
   };
 }
 
+/** Build fourteen action slots using caller-localized labels and leave physical Home reserved. */
 export function keypadLayout(labels, id = 'keypad') {
   return { id, buttons: [
     ...['7', '8', '9'].map(d => ({ id: `digit.${d}`, label: d, icon: 'keypad' })),

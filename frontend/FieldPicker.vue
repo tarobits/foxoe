@@ -1,3 +1,4 @@
+<!-- Offer bounded snapshot-derived field suggestions while allowing an explicit non-executable JSON path. -->
 <script setup lang="ts">
 import { computed, useId } from 'vue';
 import { systemPaths, dataPaths } from './dataPaths';

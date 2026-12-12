@@ -1,3 +1,4 @@
+<!-- Render only catalog sprite identifiers or FoxOE artwork; null hides the icon and unknown names use window. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import catalog from '../foxoe/icon_catalog.json';

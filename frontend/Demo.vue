@@ -1,3 +1,4 @@
+<!-- Demonstrate the public deck SDK with a quantity editor that also works through touch controls. -->
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { createDeck, keypadLayout } from '../sdk/foxoe.js';
@@ -9,16 +10,21 @@ const entering = ref(false);
 const connected = ref(false);
 const error = ref('');
 let deck: ReturnType<typeof createDeck>;
+/** Build the localized fourteen-slot keypad without consuming the reserved Home key. */
 const layout = () => keypadLayout({ backspace: t('backspace'), cancel: t('cancel'), confirm: t('confirm') });
+/** Build the quantity action shown when no numeric entry is in progress. */
 const base = () => ({ id: 'quantity', buttons: [{ id: 'quantity', label: t('quantity'), icon: 'keypad' }] });
+/** Recreate the visible demo layout after connection or locale changes. */
 async function publish() {
   if (!deck?.connected) return;
   try { await deck.show(entering.value ? layout() : base()); } catch { error.value = t('bridgeUnavailable'); }
 }
+/** Start numeric entry from the current quantity and push its device keypad. */
 async function open() {
   input.value = String(quantity.value); entering.value = true;
   if (deck.connected) try { await deck.push(layout()); } catch { error.value = t('bridgeUnavailable'); }
 }
+/** Validate confirmed input, or discard cancelled input, before popping the keypad layout. */
 async function finish(confirm: boolean) {
   if (confirm) {
     const value = Number(input.value);
@@ -28,6 +34,7 @@ async function finish(confirm: boolean) {
   entering.value = false;
   if (deck.connected) try { await deck.pop(); } catch { error.value = t('bridgeUnavailable'); }
 }
+/** Apply allowlisted keypad actions with bounded digit input and no arbitrary command dispatch. */
 function action(id: string) {
   if (id === 'quantity') { void open(); return; }
   if (!entering.value) return;

@@ -1,8 +1,10 @@
+/** Offer bounded path suggestions from source snapshots without evaluating expressions. */
 export const systemPaths = ['load1','memoryPercent','memoryUsedMiB','memoryTotalMiB','temperatureC'];
 
 /** Bounded discovery from the last JSON response, not arbitrary property access. */
 export function dataPaths(value: unknown): string[] {
   const paths: string[] = [];
+  /** Visit own keys within depth and count limits, omitting prototype-sensitive path segments. */
   function walk(node: unknown, path: string, depth: number) {
     if (paths.length >= 200 || depth > 8) return;
     if (path) paths.push(path);

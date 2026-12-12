@@ -1,3 +1,4 @@
+/** Keep dashboard copy in matching English and German catalogs, with a reactive locale shared by all components. */
 import { ref } from 'vue';
 
 export const locale = ref<'en' | 'de'>('en');
@@ -95,4 +96,5 @@ export const messages: Record<'en' | 'de', Record<string, string>> = {
     defaultApp: 'Neue Anwendung', defaultSource: 'Neue Datenquelle', widget: 'Widget', documentTitle: 'FoxOE', printer: 'Drucker',
   },
 };
+/** Look up the current locale's message, exposing an unknown key verbatim for diagnosis. */
 export const t = (key: string) => messages[locale.value][key] ?? key;

@@ -12,11 +12,14 @@ from .models import Configuration
 
 
 class Conflict(Exception):
+    """A configuration save whose revision no longer matches the persisted document."""
     pass
 
 
 class Store:
+    """Persist configuration, app credentials and content-addressed images in SQLite."""
     def __init__(self, directory: Path):
+        """Initialize or migrate the database and retain existing installation credentials."""
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = directory / "foxoe.sqlite"
         with self.connect() as db:
@@ -46,6 +49,7 @@ class Store:
 
     @staticmethod
     def credential(token_path):
+        """Create a private token exclusively, or read the existing token without rotation."""
         try:
             with open(token_path, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as file:
                 file.write(secrets.token_urlsafe(32))
@@ -58,6 +62,7 @@ class Store:
 
     @contextmanager
     def connect(self):
+        """Yield a transaction context that commits on success and always closes the DB."""
         db = sqlite3.connect(self.path, timeout=5)
         try:
             with db:
@@ -66,10 +71,16 @@ class Store:
             db.close()
 
     def load(self) -> Configuration:
+        """Read and validate the current configuration document."""
         with self.connect() as db:
             return Configuration.model_validate_json(db.execute("SELECT value FROM settings WHERE id=1").fetchone()[0])
 
     def save(self, config: Configuration) -> Configuration:
+        """Save a matching revision atomically and prune credentials and images no longer used.
+
+        The write lock is acquired before checking the revision. Conflict or another
+        exception rolls back the transaction so a later valid save can proceed.
+        """
         with self.connect() as db:
             # Acquire the write lock before reading the revision, including when
             # another process writes to this database at the same time.
@@ -88,18 +99,25 @@ class Store:
 
     @staticmethod
     def prune_images(db, config):
+        """Delete unreferenced image blobs within the caller's configuration transaction."""
         used = {digest for app in config.apps for digest in app.images.values()}
         for row in db.execute("SELECT digest FROM images").fetchall():
             if row[0] not in used:
                 db.execute("DELETE FROM images WHERE digest=?", row)
 
     def authorize_app(self, app_id, token):
+        """Compare the supplied credential hash against the registered app's digest."""
         with self.connect() as db:
             row = db.execute("SELECT digest FROM app_credentials WHERE id=?", (app_id,)).fetchone()
         digest = hashlib.sha256(token.encode()).hexdigest()
         return bool(row and hmac.compare_digest(row[0], digest))
 
     def register(self, app, assets, credential, updating=False):
+        """Create or update an app and its assets in one serialized transaction.
+
+        Updates recheck the credential under the write lock to catch revocation
+        between HTTP authentication and persistence.
+        """
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             config = Configuration.model_validate_json(db.execute("SELECT value FROM settings WHERE id=1").fetchone()[0])
@@ -128,6 +146,7 @@ class Store:
             return config
 
     def image(self, digest):
+        """Return a stored PNG by digest, or None when no asset has that digest."""
         with self.connect() as db:
             row = db.execute("SELECT data FROM images WHERE digest=?", (digest,)).fetchone()
         return row[0] if row else None

@@ -1,3 +1,4 @@
+<!-- Fit the live widget renderer into a measured editor preview using the same design dimensions as the dashboard. -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import WidgetContent from './WidgetContent.vue';

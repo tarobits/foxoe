@@ -32,18 +32,25 @@ ORIGIN = "http://127.0.0.1:8765"
 
 
 def create_app(directory: Path | None = None, hardware: bool = True):
+    """Build the local API and controller around one installation's persistent data.
+
+    The lifespan owns polling and optional USB work. Registration uses a separate
+    ASGI application; remote administration is attached by the process entry point.
+    """
     store = Store(directory or ROOT / "data")
     controller = Controller(store.load(), ORIGIN)
     sources = Sources(controller)
 
     @asynccontextmanager
     async def lifespan(app):
+        """Start background workers and cancel or close every owned resource on shutdown."""
         device = DeviceWorker(controller, asyncio.get_running_loop(), store.image) if hardware else None
         if device:
             device.update()
             device.thread.start()
 
         async def synchronize_device():
+            """Refresh the USB snapshot without doing hardware I/O on the API event loop."""
             while True:
                 if device:
                     device.update()
@@ -74,6 +81,7 @@ def create_app(directory: Path | None = None, hardware: bool = True):
     async def browser_boundary(request: Request, call_next):
         # This is a local appliance, not an unauthenticated network service.
         # Reject cross-site API calls even when browsers can reach loopback.
+        """Reject cross-origin API writes and oversized declared bodies, then set headers."""
         if request.url.path.startswith("/api/"):
             origin = request.headers.get("origin")
             if origin and origin != ORIGIN:
@@ -98,48 +106,58 @@ def create_app(directory: Path | None = None, hardware: bool = True):
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, error):
         # Do not echo submitted values or URLs in validation failures.
+        """Hide submitted values behind a stable configuration-validation error."""
         return JSONResponse({"error": "invalid_configuration"}, status_code=422)
 
     @app.get("/api/health")
     async def health():
         # Deployment probes match the response to systemd's process and release;
         # another service already occupying port 8765 must not count as healthy.
+        """Probe database readability and identify the running process and source release."""
         store.load()
         return {"pid": os.getpid(), "release": str(ROOT)}
 
     @app.get('/api/access')
     async def access():
+        """Describe local access so the shared frontend can select its authentication view."""
         return {'remote': False, 'authenticated': True, 'locale': controller.config.locale}
 
     @app.get("/api/state")
     async def state():
+        """Expose controller status without installation or application credentials."""
         return controller.state()
 
     @app.get('/api/deck/power')
     async def deck_power():
+        """Report runtime deck power and effective brightness without touching USB."""
         return {'enabled': controller.device_enabled, 'device': controller.device,
                 'brightness': controller.config.brightness if controller.device_enabled else 0}
 
     @app.put('/api/deck/power')
     async def set_deck_power(value: DeckPower):
+        """Apply validated runtime power and return the resulting device status."""
         controller.set_device_enabled(value.enabled)
         return await deck_power()
 
     @app.get("/api/config")
     async def config():
+        """Return the currently active validated configuration."""
         return controller.config
 
     @app.get("/api/data")
     async def data():
+        """Return cached source snapshots, including timestamps and generic failure status."""
         return sources.cache
 
     @app.post('/api/data/preview')
     async def preview_source(source: DataSource):
+        """Fetch a draft source without saving it or changing the polling cache."""
         result = await sources.preview(source)
         return JSONResponse(result, status_code=502 if result['error'] else 200)
 
     @app.get('/api/deck/preview')
     def preview_key(key: str = Query(max_length=2048)):
+        """Render validated draft key settings through the same renderer as the USB worker."""
         try:
             value = KeyPreview.model_validate_json(key)
         except ValidationError:
@@ -154,6 +172,11 @@ def create_app(directory: Path | None = None, hardware: bool = True):
 
     @app.put("/api/config")
     async def configure(value: Configuration):
+        """Save a matching configuration revision before replacing live controller state.
+
+        Conflicts return 409 and database failures return 503. Changed source
+        settings discard stale cache entries only after the save succeeds.
+        """
         try:
             saved = store.save(value)
         except Conflict:
@@ -171,14 +194,17 @@ def create_app(directory: Path | None = None, hardware: bool = True):
     async def pair():
         # Only the same-origin local settings page can read this response.
         # Never embed the credential in a URL, logs, or page event messages.
+        """Return the bridge credential to the same-origin local settings client."""
         return {"token": store.token}
 
     @app.post("/api/registration-token")
     async def registration_token():
+        """Return the setup credential on the local-only registration settings route."""
         return {"token": store.registration_token}
 
     @app.get("/api/images/{digest}")
     async def image(digest: str):
+        """Serve a stored PNG only when the path is a valid content digest."""
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             return Response(status_code=404)
         value = store.image(digest)
@@ -186,6 +212,11 @@ def create_app(directory: Path | None = None, hardware: bool = True):
 
     @app.websocket("/bridge")
     async def bridge(socket: WebSocket):
+        """Authenticate one extension connection and own its send/receive task lifetime.
+
+        Messages are size-bounded and controller ownership is rechecked while
+        receiving. Disconnect and cancellation always retire both child tasks.
+        """
         origin = socket.headers.get("origin", "")
         if not origin.startswith("chrome-extension://"):
             await socket.close(code=1008)
@@ -207,11 +238,13 @@ def create_app(directory: Path | None = None, hardware: bool = True):
             await socket.send_json({"type": "configuration", "config": controller.config.model_dump(), "extensionBuild": ready_build(ROOT)})
 
             async def send():
+                """Forward queued controller events until the connection or task is closed."""
                 while True:
                     event = await queue.get()
                     await socket.send_json(event)
 
             async def receive():
+                """Validate bridge message shapes, dispatch operations and acknowledge requests."""
                 while True:
                     raw = await asyncio.wait_for(socket.receive_text(), timeout=45)
                     if len(raw) > 16384 or controller.owner != owner:
@@ -261,10 +294,12 @@ def create_app(directory: Path | None = None, hardware: bool = True):
 
     @app.get("/sdk.js")
     async def sdk():
+        """Serve the browser integration SDK as JavaScript."""
         return FileResponse(ROOT / "sdk" / "foxoe.js", media_type="text/javascript")
 
     @app.get("/{route:path}")
     async def frontend(route: str):
+        """Serve known public artwork and SPA routes, rejecting arbitrary filesystem paths."""
         if route in ("foxoe.svg", "heroicons.svg") and (dist / route).is_file():
             return FileResponse(dist / route, media_type="image/svg+xml")
         if route in ("LICENSE", "THIRD_PARTY_NOTICES.txt") and (dist / route).is_file():

@@ -2,6 +2,7 @@
 import asyncio
 import threading
 import io
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,11 @@ from .models import ICON_NAMES
 @lru_cache(maxsize=64)
 def builtin_icon(name):
     # Never let API-supplied names become arbitrary filesystem paths.
+    """Load and cache a catalog icon, falling back to window for untrusted names.
+
+    Return None when the generated asset cannot be read. Callers must copy or
+    resize the cached image before tinting it.
+    """
     name = name if name in ICON_NAMES else 'window'
     try:
         with Image.open(Path(__file__).parent / 'assets' / 'icons' / f'{name}.png') as asset:
@@ -25,6 +31,12 @@ def builtin_icon(name):
 @lru_cache(maxsize=128)
 def key_image(label: str, disabled: bool, home: bool, png: bytes | None = None, *, icon: str | None = 'window', text_size: int = 14,
               icon_color: str | None = None, text_color: str | None = None, background_color: str | None = None):
+    """Render a cached 72-pixel device key from text, artwork and optional colors.
+
+    Uploaded artwork takes precedence over built-in icons. Text wraps and shrinks
+    to eight pixels before the complete block is scaled into the remaining area.
+    Home ignores custom colors; disabled content is dimmed.
+    """
     if type(text_size) is not int or not 8 <= text_size <= 32:
         raise ValueError('invalid_text_size')
     if home:
@@ -51,7 +63,8 @@ def key_image(label: str, disabled: bool, home: bool, png: bytes | None = None, 
     draw = ImageDraw.Draw(image)
     # The configured size is a ceiling. Try word wrapping at each size before
     # shortening anything; split unbroken words only when they exceed a line.
-    for size in range(text_size, 7, -1):
+    size = text_size
+    while True:
         try:
             font = ImageFont.truetype('DejaVuSans.ttf', size)
         except OSError:
@@ -73,10 +86,11 @@ def key_image(label: str, disabled: bool, home: bool, png: bytes | None = None, 
                         line = ''
                     line += char
             lines.append(line)
-        line_height = max(size + 2, *(font.getbbox(line or ' ', anchor='lt')[3] + 2 for line in lines))
+        line_height = math.ceil(max(size + 2, *(font.getbbox(line or ' ', anchor='lt')[3] + 2 for line in lines)))
         limit = max(1, (68 - text_top) // line_height)
-        if len(lines) <= limit:
+        if len(lines) <= limit or size == 8:
             break
+        size -= 1
     # Preserve every line even when 8px does not fit: render the full block,
     # then scale it into the available area instead of adding an ellipsis.
     available_height = 68 - text_top
@@ -97,7 +111,9 @@ def key_image(label: str, disabled: bool, home: bool, png: bytes | None = None, 
 
 
 class DeviceWorker:
+    """Run USB discovery and rendering on a thread using locked controller snapshots."""
     def __init__(self, controller: Controller, loop: asyncio.AbstractEventLoop, image_loader=lambda digest: None):
+        """Prepare the USB thread; the application lifespan owns starting and closing it."""
         self.controller = controller
         self.loop = loop
         self.image_loader = image_loader
@@ -108,17 +124,25 @@ class DeviceWorker:
         self.thread = threading.Thread(target=self.run, name="foxoe-usb", daemon=True)
 
     def update(self):
+        """Copy the current buttons, generation, brightness and power under the lock."""
         with self.lock:
             self.snapshot = (self.controller.buttons(), self.controller.generation, self.controller.config.brightness, self.controller.device_enabled)
 
     def status(self, value: str):
+        """Publish USB status and clear held keys on the controller's event loop."""
         self.loop.call_soon_threadsafe(self.controller.held.clear)
         self.loop.call_soon_threadsafe(setattr, self.controller, "device", value)
 
     def key_changed(self, deck, key, down):
+        """Schedule a key event with the generation last rendered on the hardware."""
         self.loop.call_soon_threadsafe(self.controller.press, key, down, self.rendered_generation)
 
     def run(self):
+        """Discover a fifteen-key device and reconnect after transport or rendering errors.
+
+        Only this thread accesses the USB handle. Failed writes invalidate the
+        rendered generation and close the handle before another discovery attempt.
+        """
         try:
             from StreamDeck.DeviceManager import DeviceManager
             from StreamDeck.ImageHelpers import PILHelper
@@ -188,5 +212,6 @@ class DeviceWorker:
                     deck.close()
 
     async def close(self):
+        """Signal the worker and wait up to five seconds without blocking the event loop."""
         self.stop.set()
         await asyncio.to_thread(self.thread.join, 5)

@@ -13,6 +13,7 @@ import httpx
 
 
 def system_stats():
+    """Read load and optional Linux memory and temperature metrics; use None if absent."""
     result = {"load1": round(os.getloadavg()[0], 2), "memoryPercent": None, "memoryUsedMiB": None, "memoryTotalMiB": None, "temperatureC": None}
     try:
         values = {line.split(':')[0]: int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith(('MemTotal:', 'MemAvailable:'))}
@@ -29,6 +30,11 @@ def system_stats():
 
 
 def sanitize(value, secret="", depth=0):
+    """Remove sensitive keys and redact the configured secret in bounded JSON data.
+
+    Lists, strings and nesting are truncated for display. This is a conservative
+    presentation filter, not a general guarantee that arbitrary data is secret-free.
+    """
     if depth > 20:
         return None
     if isinstance(value, dict):
@@ -42,7 +48,9 @@ def sanitize(value, secret="", depth=0):
 
 
 class Sources:
+    """Poll configured JSON endpoints while keeping credentials and cache state local."""
     def __init__(self, controller, client=None):
+        """Initialize the cache and four-request capacity, optionally using a test client."""
         self.controller = controller
         self.client = client
         self.cache = {}
@@ -50,6 +58,11 @@ class Sources:
         self.semaphore = asyncio.Semaphore(4)
 
     async def fetch(self, source):
+        """Refresh a saved source only if the configuration revision remains current.
+
+        A failed fetch retains the previous successful value and timestamp while
+        recording the new error. Draft preview results do not alter this schedule.
+        """
         revision = self.controller.config.revision
         entry = await self.preview(source)
         if revision == self.controller.config.revision:
@@ -70,6 +83,11 @@ class Sources:
             return {"value": None, "error": "source_unavailable", "updatedAt": None}
 
     async def _fetch(self, source):
+        """Fetch and sanitize one bounded response inside the shared concurrency limit.
+
+        Reject link-local destinations, missing credentials and invalid JSON. Return
+        a generic error entry without exposing upstream response or exception data.
+        """
         async with self.semaphore:
             try:
                 if self.client is None:
@@ -95,8 +113,10 @@ class Sources:
                         if len(data) > 262144:
                             raise ValueError("response_too_large")
                     def invalid_constant(value):
+                        """Reject JSON extensions such as NaN and Infinity."""
                         raise ValueError('invalid_json_constant')
                     def finite_number(value):
+                        """Reject numeric overflow even when the JSON token itself is syntactically valid."""
                         number = float(value)
                         if not math.isfinite(number):
                             raise ValueError('invalid_json_number')
@@ -109,6 +129,7 @@ class Sources:
             return entry
 
     async def run(self):
+        """Own the HTTP client, discard removed caches and poll changed or due sources."""
         async with httpx.AsyncClient(trust_env=False) as client:
             self.client = client
             while True:

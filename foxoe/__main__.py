@@ -1,3 +1,4 @@
+"""Launch the local kiosk service and explicitly configured HTTPS gateways."""
 import argparse
 import asyncio
 import signal
@@ -13,13 +14,17 @@ from .admin_setup import load_settings
 
 
 class SharedLoopServer(uvicorn.Server):
+    """A listener whose signal handling is owned by the shared service runner."""
+
     @contextmanager
     def capture_signals(self):
         # One owner coordinates shutdown across all listeners.
+        """Leave process signals to the runner so one listener cannot stop alone."""
         yield
 
 
 def main(argv=None):
+    """Parse service or deck commands and start the requested listeners."""
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == 'deck':
         from .deck_cli import main as deck_main
@@ -45,6 +50,7 @@ def main(argv=None):
     async def serve():
         # All listeners share one event loop and controller. Network access
         # passes through separate registration and administration gateways.
+        """Share controller state across listeners and shut every task down together."""
         local = SharedLoopServer(uvicorn.Config(app, host="127.0.0.1", port=8765, ws_max_size=16384, access_log=False))
         servers = [local]
         if args.registration_cert:
@@ -58,6 +64,7 @@ def main(argv=None):
                 limit_concurrency=32)))
         loop = asyncio.get_running_loop()
         def shutdown():
+            """Request graceful exit from all listeners on a signal or sibling failure."""
             for server in servers:
                 server.should_exit = True
         for sig in (signal.SIGINT, signal.SIGTERM):

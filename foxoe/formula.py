@@ -7,6 +7,11 @@ TOKEN = re.compile(r'\s+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|"(?:[^"\\\n\r]
 
 
 def validate_formula(value):
+    """Validate bounded arithmetic syntax without evaluating it; return the input.
+
+    The grammar mirrors the browser interpreter. Token, nesting and field-path
+    limits reject executable or excessively complex expressions with ValueError.
+    """
     if not value:
         return value
     raw = TOKEN.findall(value)
@@ -16,6 +21,7 @@ def validate_formula(value):
     position = 0
 
     def take(expected=None):
+        """Consume one token, rejecting end-of-input or an unexpected delimiter."""
         nonlocal position
         if position >= len(tokens):
             raise ValueError('invalid_formula')
@@ -25,6 +31,7 @@ def validate_formula(value):
         return token
 
     def atom(depth):
+        """Parse one operand or supported function and retain its depth structure."""
         if depth > 16:
             raise ValueError('invalid_formula')
         token = take()
@@ -59,6 +66,7 @@ def validate_formula(value):
         return args
 
     def expression(priority, depth):
+        """Parse binary operators by precedence while preserving left associativity."""
         left = atom(depth)
         priorities = {'+': 1, '-': 1, '*': 2, '/': 2, '%': 2}
         while position < len(tokens) and priorities.get(tokens[position], 0) > priority:
@@ -67,6 +75,7 @@ def validate_formula(value):
         return left
 
     def check_depth(node, depth=0):
+        """Reject deep result trees, including long chains with shallow parentheses."""
         if depth > 16:
             raise ValueError('invalid_formula')
         for child in node:

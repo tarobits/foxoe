@@ -1,3 +1,4 @@
+"""Verify remote administration sessions, origin checks, hashing limits and TLS cleanup."""
 import asyncio
 import json
 import ssl
@@ -20,6 +21,7 @@ ORIGIN = 'https://pi.test:8767'
 
 @pytest.fixture
 def admin(tmp_path):
+    """Yield an isolated HTTPS gateway with synthetic credentials and USB disabled."""
     salt = 'ab' * 16
     settings = {'salt': salt, 'passwordHash': password_digest(PASSWORD, salt)}
     local = create_app(tmp_path, hardware=False)
@@ -29,10 +31,12 @@ def admin(tmp_path):
 
 
 def login(client, password=PASSWORD):
+    """Submit a same-origin login using the fixture's synthetic administrator password."""
     return client.post('/api/admin/login', json={'password': password}, headers={'origin': ORIGIN})
 
 
 def test_admin_authentication_cookie_csrf_and_revocation(admin):
+    """Check cookie flags, origin enforcement, session rotation and logout revocation."""
     client, gateway, local = admin
     assert client.get('/').status_code == 200
     assert client.get('/api/access').json()['authenticated'] is False
@@ -60,6 +64,7 @@ def test_admin_authentication_cookie_csrf_and_revocation(admin):
 
 
 def test_admin_cannot_expose_local_credentials_or_bridge(admin):
+    """Ensure remote sessions never unlock local pairing, registration or WebSocket routes."""
     client, _, _ = admin
     login(client)
     for method, path in [('POST', '/api/pair'), ('POST', '/api/registration-token'), ('GET', '/api/health'),
@@ -71,9 +76,11 @@ def test_admin_cannot_expose_local_credentials_or_bridge(admin):
 
 
 def test_remote_preview_requires_session_origin_and_valid_draft(admin, monkeypatch):
+    """Require authentication and same-origin requests before forwarding a source preview."""
     client, _, local = admin
     calls = []
     async def preview(source):
+        """Return a predictable preview without making an upstream network request."""
         calls.append(source)
         return {'value': {'count': 0}, 'updatedAt': 123, 'error': None}
     monkeypatch.setattr(local.state.sources, 'preview', preview)
@@ -96,6 +103,7 @@ def test_remote_preview_requires_session_origin_and_valid_draft(admin, monkeypat
 
 
 def test_key_preview_matches_device_and_protects_remote_access(admin):
+    """Compare preview PNGs with device output and enforce remote session checks."""
     import io
     from PIL import Image
     from foxoe.device import key_image
@@ -125,6 +133,7 @@ def test_key_preview_matches_device_and_protects_remote_access(admin):
 
 
 def test_malformed_login_rate_limit_expiry_and_recovery(admin, monkeypatch):
+    """Reject malformed credentials and rate-limit excess attempts without blocking recovery."""
     client, gateway, _ = admin
     for content in ('[]', 'null', '{', '{"password":true}'):
         assert client.post('/api/admin/login', content=content, headers={'origin': ORIGIN}).status_code == 401
@@ -141,6 +150,7 @@ def test_malformed_login_rate_limit_expiry_and_recovery(admin, monkeypatch):
 
 
 def test_failed_password_hash_releases_concurrency_slot(admin, monkeypatch):
+    """Ensure a hashing exception frees its slot for subsequent authentication."""
     client, gateway, _ = admin
     original = password_digest
     monkeypatch.setattr('foxoe.admin.password_digest', lambda *_: (_ for _ in ()).throw(RuntimeError('test failure')))
@@ -152,6 +162,7 @@ def test_failed_password_hash_releases_concurrency_slot(admin, monkeypatch):
 
 
 def test_setup_validates_before_writes_and_preserves_certificate(tmp_path):
+    """Reject invalid setup inputs before writes and retain TLS identity across password changes."""
     for password, hostname, port in [('short', 'pi.local', 8767), (PASSWORD, 'bad;command', 8767), (PASSWORD, 'pi.local', 8765)]:
         with pytest.raises(ValueError):
             configure(tmp_path, password, hostname, port)
@@ -170,15 +181,19 @@ def test_setup_validates_before_writes_and_preserves_certificate(tmp_path):
 
 
 def test_cancelled_login_keeps_hash_work_bounded_and_recovers(admin, monkeypatch):
+    """Keep cancelled requests counted until their actual hashing threads finish."""
     _, gateway, _ = admin
     release = threading.Event()
     def delayed(password, salt):
+        """Hold the password worker behind a thread event to expose cancellation races."""
         assert release.wait(5), 'Hash worker was not released'
         return password_digest(password, salt)
     monkeypatch.setattr('foxoe.admin.password_digest', delayed)
     async def scenario():
+        """Cancel occupied login requests and check capacity before and after releasing workers."""
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url=ORIGIN) as client:
             async def attempt():
+                """Send one login through the in-process HTTPS transport."""
                 return await client.post('/api/admin/login', json={'password': PASSWORD}, headers={'origin': ORIGIN})
             tasks = [asyncio.create_task(attempt()) for _ in range(2)]
             try:
@@ -203,8 +218,10 @@ def test_cancelled_login_keeps_hash_work_bounded_and_recovers(admin, monkeypatch
 
 
 def test_real_admin_tls_listener_login_and_shutdown(tmp_path):
+    """Exercise a real temporary TLS listener, trusted login and untrusted-certificate rejection."""
     settings = configure(tmp_path, PASSWORD, '127.0.0.1')
     async def scenario():
+        """Own the listener socket and always stop the server after HTTPS assertions."""
         app = create_app(tmp_path, hardware=False)
         sock = socket.socket()
         sock.bind(('127.0.0.1', 0))

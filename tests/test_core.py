@@ -1,3 +1,4 @@
+"""Verify configuration transactions and browser-owned device state transitions."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
@@ -12,11 +13,13 @@ ORIGIN = "http://127.0.0.1:8765"
 
 
 def configured():
+    """Create one registered printer app with a path-scoped URL."""
     return Configuration(apps=[Application(id="printer", name="Printer", url="https://printer.example/app")])
 
 
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com", "https://example.com:bad", "https://example.com/\\evil", "https://example.com/\nsecret"])
 def test_invalid_urls(url):
+    """Reject executable URLs, credentials, malformed ports and control characters."""
     with pytest.raises(ValidationError):
         Application(id="printer", name="Printer", url=url)
 
@@ -32,10 +35,12 @@ def test_invalid_urls(url):
     ("https://bad@printer.example/app", False),
 ])
 def test_url_scope(url, expected):
+    """Match exact authorities and path segments without granting lookalike destinations."""
     assert matches_app(url, "https://printer.example/app", ORIGIN) is expected
 
 
 def test_config_and_layout_boundaries():
+    """Enforce unique apps, strict brightness and the fourteen-action layout limit."""
     with pytest.raises(ValidationError):
         Configuration(apps=configured().apps * 2)
     with pytest.raises(ValidationError):
@@ -45,13 +50,15 @@ def test_config_and_layout_boundaries():
     with pytest.raises(ValidationError):
         Layout(id="too-large", buttons=[None] * 15)
     with pytest.raises(ValidationError):
-        Layout(id="duplicates", buttons=[{"id": "x", "label": "X"}] * 2)
+        Layout.model_validate({"id": "duplicates", "buttons": [{"id": "x", "label": "X"}] * 2})
 
 
 def test_conflicting_saves_are_atomic_and_recoverable(tmp_path):
+    """Race equal revisions and require one winner plus a successful later save."""
     store = Store(tmp_path)
     initial = store.load()
     def save(title):
+        """Attempt a competing title save and report an expected revision conflict."""
         try:
             return store.save(initial.model_copy(update={"title": title})).title
         except Conflict:
@@ -67,7 +74,9 @@ def test_conflicting_saves_are_atomic_and_recoverable(tmp_path):
 
 
 def test_document_switch_rejects_late_layout_and_stale_press():
+    """Ensure navigation retires the previous document's layouts and key generation."""
     async def scenario():
+        """Drive navigation and key delivery through one controller queue."""
         controller = Controller(configured(), ORIGIN)
         queue = controller.connect("browser")
         controller.context("browser", "old-document", "https://printer.example/app")
@@ -86,7 +95,9 @@ def test_document_switch_rejects_late_layout_and_stale_press():
 
 
 def test_keypad_stack_disabled_repeat_home_and_disconnect():
+    """Cover nested layouts, disabled keys, repeat suppression and lease cleanup."""
     async def scenario():
+        """Exercise queued key actions and ownership changes on one event loop."""
         controller = Controller(configured(), ORIGIN)
         queue = controller.connect("browser")
         controller.context("browser", "doc", "https://printer.example/app")
@@ -100,21 +111,25 @@ def test_keypad_stack_disabled_repeat_home_and_disconnect():
         assert queue.qsize() == 1
         assert (await queue.get())["layout"] == "keypad"
         controller.layout("browser", "doc", "pop", None)
-        assert controller.buttons()[0]["disabled"]
-        assert controller.buttons()[14]["id"] == "home"
+        action, home = controller.buttons()[0], controller.buttons()[14]
+        assert action is not None and action["disabled"]
+        assert home is not None and home["id"] == "home"
         with pytest.raises(ValueError):
             controller.connect("intruder")
         controller.disconnect("intruder")
         assert controller.owner == "browser"
         controller.disconnect("browser")
-        assert controller.buttons()[14]["disabled"]
+        home = controller.buttons()[14]
+        assert home is not None and home["disabled"]
         controller.connect("next-browser")
         controller.context("next-browser", "new", ORIGIN + "/")
-        assert controller.buttons()[0]["kind"] == "launch"
+        launcher = controller.buttons()[0]
+        assert launcher is not None and launcher["kind"] == "launch"
     asyncio.run(scenario())
 
 
 def test_malformed_layout_does_not_destroy_previous_and_stack_is_bounded():
+    """Preserve the current stack when validation or depth limits reject an operation."""
     controller = Controller(configured(), ORIGIN)
     controller.connect("browser")
     controller.context("browser", "doc", "https://printer.example/app")
@@ -131,6 +146,7 @@ def test_malformed_layout_does_not_destroy_previous_and_stack_is_bounded():
 
 
 def test_slow_consumer_fails_closed_and_can_reconnect():
+    """Disconnect an overflowing event consumer and allow a fresh owner to connect."""
     controller = Controller(configured(), ORIGIN)
     controller.connect("browser")
     for _ in range(65):

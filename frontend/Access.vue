@@ -1,9 +1,11 @@
+<!-- Gate the shared application on local access or a remote administrator session; never retain a submitted password. -->
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import App from './App.vue';
 import { t, locale } from './i18n';
 const ready = ref(false), remote = ref(false), authenticated = ref(false), busy = ref(false);
 const password = ref(''), error = ref('');
+/** Discover access mode and locale before mounting the application, reporting offline failures. */
 async function check() {
   try {
     const response = await fetch('/api/access');
@@ -14,6 +16,7 @@ async function check() {
     ready.value = true; error.value = '';
   } catch { error.value = t('serviceOffline'); }
 }
+/** Submit one login at a time, clear the entered password and surface translated server errors. */
 async function login() {
   if (busy.value) return;
   busy.value = true; error.value = '';
@@ -25,6 +28,7 @@ async function login() {
   } catch { error.value = t('serviceOffline'); }
   finally { busy.value = false; }
 }
+/** Clear the authenticated view only after the server successfully revokes the session. */
 async function logout() {
   try {
     const response = await fetch('/api/admin/logout', { method: 'POST' });

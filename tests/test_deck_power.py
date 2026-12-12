@@ -1,3 +1,4 @@
+"""Verify temporary deck power and CLI control without direct USB or persistent writes."""
 import json
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,6 +17,7 @@ ORIGIN='http://127.0.0.1:8765'
 
 
 def test_power_is_temporary_rejects_bad_requests_and_recovers(tmp_path):
+    """Reject invalid or cross-origin power changes and keep power out of saved configuration."""
     app=create_app(tmp_path,hardware=False)
     with TestClient(app,base_url=ORIGIN) as client:
         assert client.get('/api/deck/power').json()['enabled'] is True
@@ -35,6 +37,7 @@ def test_power_is_temporary_rejects_bad_requests_and_recovers(tmp_path):
 
 
 def test_restart_ignores_previously_saved_off_state(tmp_path):
+    """Start enabled even when an obsolete database table records an earlier off state."""
     store=Store(tmp_path)
     with store.connect() as db:
         db.execute('CREATE TABLE IF NOT EXISTS device_state (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)')
@@ -46,6 +49,7 @@ def test_restart_ignores_previously_saved_off_state(tmp_path):
 
 
 def test_power_disables_presses_preserves_layout_and_rejects_old_generations():
+    """Suppress input while off and reject stale presses after power resumes."""
     controller=Controller(Configuration(),ORIGIN)
     queue=controller.connect('browser'); controller.context('browser','doc',ORIGIN)
     original=controller.buttons(); generation=controller.generation
@@ -67,13 +71,16 @@ def test_power_disables_presses_preserves_layout_and_rejects_old_generations():
 
 
 def test_concurrent_power_commands_never_access_database(tmp_path,monkeypatch):
+    """Race runtime power requests while making any database access fail immediately."""
     app=create_app(tmp_path,hardware=False)
     with TestClient(app,base_url=ORIGIN) as client:
         def unexpected_database_access():
+            """Fail if a supposedly temporary power operation reaches persistent storage."""
             raise AssertionError('Power commands must not access persistent storage')
         with monkeypatch.context() as patch:
             patch.setattr(app.state.store,'connect',unexpected_database_access)
             def command(enabled):
+                """Submit one power setting and check its immediate response."""
                 response=client.put('/api/deck/power',json={'enabled':enabled},headers={'origin':ORIGIN})
                 assert response.status_code==200
                 assert response.json()['enabled'] is enabled
@@ -87,9 +94,11 @@ def test_concurrent_power_commands_never_access_database(tmp_path,monkeypatch):
 
 
 def test_cli_routes_through_service_with_safe_transport(monkeypatch,capsys):
+    """Require loopback HTTP control with proxies and redirects disabled."""
     original_client=httpx.Client
     requests=[]
     def handler(request):
+        """Validate each CLI request and return a synthetic connected-device response."""
         requests.append(request)
         assert request.url==deck_cli.URL
         if request.method=='PUT':
@@ -98,6 +107,7 @@ def test_cli_routes_through_service_with_safe_transport(monkeypatch,capsys):
         else: enabled=True
         return httpx.Response(200,json={'enabled':enabled,'device':'connected','brightness':65 if enabled else 0})
     def factory(**kwargs):
+        """Check client safety options before attaching the isolated mock transport."""
         assert kwargs=={'timeout':5,'trust_env':False,'follow_redirects':False}
         return original_client(transport=httpx.MockTransport(handler),**kwargs)
     monkeypatch.setattr(deck_cli.httpx,'Client',factory)
@@ -110,9 +120,11 @@ def test_cli_routes_through_service_with_safe_transport(monkeypatch,capsys):
 
 @pytest.mark.parametrize('failure',['offline','http','redirect','invalid','wrong_shape'])
 def test_cli_failure_is_nonzero_sanitized_and_can_retry(monkeypatch,capsys,failure):
+    """Hide response diagnostics on failures and allow the next CLI invocation to succeed."""
     original_client=httpx.Client
     calls=0
     def handler(request):
+        """Fail the first request in the selected way, then provide a valid status."""
         nonlocal calls
         calls+=1
         if calls>1: return httpx.Response(200,json={'enabled':True,'device':'connected'})

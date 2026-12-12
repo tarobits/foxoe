@@ -20,6 +20,7 @@ from .models import Application, Layout, KeyColors, Icon
 
 
 class Manifest(KeyColors):
+    """Untrusted registration payload whose image values are encoded raster data."""
     schemaVersion: int = Field(default=1, ge=1, le=1)
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     name: str = Field(min_length=1, max_length=60)
@@ -58,6 +59,11 @@ def normalize_image(data_url: str) -> tuple[str, bytes]:
 
 
 def prepare_manifest(manifest: Manifest):
+    """Normalize uploaded images and validate the resulting app before persistence.
+
+    Return the application and digest-to-PNG blobs. Registration cannot claim
+    the built-in demo or reference image names absent from the manifest.
+    """
     assets = {}
     images = {}
     for name, encoded in manifest.images.items():
@@ -75,11 +81,17 @@ def prepare_manifest(manifest: Manifest):
 class RegistrationBoundary:
     """Authenticate before reading bytes; cap the complete streamed request."""
     def __init__(self, app, store):
+        """Attach the registration app and store with a shared two-request body limit."""
         self.app = app
         self.store = store
         self.active = 0
 
     async def __call__(self, scope, receive, send):
+        """Authenticate the route before reading a bounded body and forwarding it.
+
+        Rejected and disconnected requests release their active slot in finally;
+        registration credentials never pass through the browser bridge.
+        """
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -93,7 +105,11 @@ class RegistrationBoundary:
             return
         # This endpoint is for server-side integrations. Never enable browser CORS
         # or let a page send a bootstrap credential as part of the public SDK.
-        authorized = (token.isascii() and hmac.compare_digest(token, self.store.registration_token)) if creating else self.store.authorize_app(app_match[1], token)
+        if creating:
+            authorized = token.isascii() and hmac.compare_digest(token, self.store.registration_token)
+        else:
+            assert app_match is not None  # Non-creation routes were rejected above.
+            authorized = self.store.authorize_app(app_match[1], token)
         if not authorized:
             await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
             return
@@ -120,6 +136,7 @@ class RegistrationBoundary:
                 return
             sent = False
             async def replay():
+                """Replay the validated body once and then pass through later ASGI events."""
                 nonlocal sent
                 if not sent:
                     sent = True
@@ -131,14 +148,17 @@ class RegistrationBoundary:
 
 
 def registration_app(store, controller):
+    """Build the isolated registration API using the local store and controller."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(RegistrationBoundary, store=store)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, error):
+        """Return a generic manifest error without echoing submitted credentials or data."""
         return JSONResponse({"error": "invalid_manifest"}, status_code=422)
 
     async def register(manifest: Manifest, existing: str | None, existing_credential=None):
+        """Prepare and persist a manifest, then publish configuration only after success."""
         if existing and manifest.id != existing:
             return JSONResponse({"error": "app_id_mismatch"}, status_code=422)
         try:
@@ -160,10 +180,12 @@ def registration_app(store, controller):
 
     @app.post("/v1/apps")
     async def create(manifest: Manifest):
+        """Register a new app and return its one-time update credential."""
         return await register(manifest, None)
 
     @app.put("/v1/apps/{app_id}")
     async def update(app_id: str, manifest: Manifest, request: Request):
+        """Replace an existing app using the credential already checked by the boundary."""
         return await register(manifest, app_id, request.headers.get('authorization', '').removeprefix('Bearer '))
 
     return app

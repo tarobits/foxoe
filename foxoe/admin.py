@@ -15,11 +15,18 @@ SESSION_SECONDS = 8 * 60 * 60
 
 
 def password_digest(password, salt):
+    """Derive the stored PBKDF2 digest from a password and hexadecimal salt."""
     return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
 
 
 class AdminGateway:
+    """Restrict remote HTTPS access to session-authenticated administration.
+
+    Sessions and login limits are process-local. Requests reach the local app only
+    through the route allowlist after origin and body-size checks.
+    """
     def __init__(self, local, settings):
+        """Attach the local ASGI app and initialize session and hashing capacity."""
         self.local = local
         self.settings = settings
         self.sessions = {}
@@ -28,6 +35,7 @@ class AdminGateway:
         self.hash_tasks = set()
 
     def session(self, request):
+        """Expire old sessions and return the matching cookie digest, or None."""
         now = time.monotonic()
         self.sessions = {key: until for key, until in self.sessions.items() if until > now}
         token = request.cookies.get(COOKIE, '')
@@ -35,6 +43,7 @@ class AdminGateway:
         return digest if digest in self.sessions else None
 
     async def __call__(self, scope, receive, send):
+        """Enforce HTTPS, origin, route and session checks before ASGI forwarding."""
         if scope['type'] == 'lifespan':
             while True:
                 event = await receive()
@@ -48,6 +57,7 @@ class AdminGateway:
             return
         request = Request(scope, receive)
         async def secure_send(message):
+            """Apply non-cacheable browser security headers to every gateway response."""
             if message['type'] == 'http.response.start':
                 headers = [(k, v) for k, v in message.get('headers', []) if k.lower() not in (b'cache-control', b'content-security-policy')]
                 headers.extend([(b'cache-control', b'no-store'), (b'x-content-type-options', b'nosniff'),
@@ -56,6 +66,7 @@ class AdminGateway:
                 message = {**message, 'headers': headers}
             await send(message)
         async def respond(value, status=200):
+            """Send a JSON result through the gateway's security-header wrapper."""
             await JSONResponse(value, status_code=status)(scope, receive, secure_send)
         if scope.get('scheme') != 'https':
             await respond({'error': 'https_required'}, 403)
@@ -125,6 +136,7 @@ class AdminGateway:
             work = asyncio.create_task(asyncio.to_thread(password_digest, password, self.settings['salt']))
             self.hash_tasks.add(work)
             def finished(task):
+                """Release hashing capacity only after the worker finishes, even on disconnect."""
                 self.hash_tasks.discard(task)
                 self.active_logins -= 1
                 if not task.cancelled():
@@ -151,6 +163,7 @@ class AdminGateway:
         forwarded = {**scope, 'scheme': 'http', 'headers': headers, 'server': ('127.0.0.1', 8765)}
         sent = False
         async def replay():
+            """Replay the bounded body once, then resume receiving disconnect events."""
             nonlocal sent
             if not sent:
                 sent = True

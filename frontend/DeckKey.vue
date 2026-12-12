@@ -1,3 +1,4 @@
+<!-- Render a device-key preview through the server's Pillow renderer so editor artwork matches physical output. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { DeckButton } from './types';

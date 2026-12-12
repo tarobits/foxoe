@@ -1,3 +1,4 @@
+<!-- Edit ordered actions on the selected draft rule while retaining support for legacy single-action fields. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { WidgetRule, RuleAction } from './types';
@@ -8,12 +9,16 @@ import IconPicker from './IconPicker.vue';
 const props = defineProps<{ rule: WidgetRule; kind: string }>();
 const actions = computed(() => ruleActions(props.rule));
 const targets = computed(() => ['textColor', 'backgroundColor', 'iconColor', 'visible', 'title', ...(['text', 'value'].includes(props.kind) ? ['text'] : []), ...(props.kind === 'icon' ? ['icon'] : [])]);
+/** Materialize an explicit action list with only the selected action replaced. */
 function replace(index: number, action: RuleAction) { props.rule.actions = actions.value.map((old, n) => n === index ? action : old); }
+/** Reset an action to the correct value shape when its discriminated target changes. */
 function changeTarget(index: number, event: Event) {
   const target = (event.target as HTMLSelectElement).value as RuleAction['target'];
   replace(index, target === 'text' || target === 'title' ? { target, text: '' } : target === 'icon' ? { target, icon: null } : target === 'visible' ? { target, visible: true } : { target, color: '#4ade80' });
 }
+/** Append a default color action while preserving the sixteen-action limit. */
 function add() { if (actions.value.length < 16) props.rule.actions = [...actions.value, { target: 'textColor', color: '#4ade80' }]; }
+/** Remove an action without leaving an invalid empty action list. */
 function remove(index: number) { if (actions.value.length > 1) props.rule.actions = actions.value.filter((_, n) => n !== index); }
 </script>
 <template>

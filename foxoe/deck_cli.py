@@ -8,6 +8,7 @@ URL = 'http://127.0.0.1:8765/api/deck/power'
 
 
 def main(argv=None):
+    """Send a bounded loopback power request and validate the returned device state."""
     parser = argparse.ArgumentParser(prog='foxoe deck', description=__doc__)
     parser.add_argument('action', choices=('on', 'off', 'status'))
     args = parser.parse_args(argv)

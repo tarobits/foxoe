@@ -1,3 +1,4 @@
+<!-- Display an isolated draft-source snapshot, cancellation state and session expiry without changing saved polling. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import { t, locale } from './i18n';

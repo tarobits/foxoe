@@ -16,6 +16,11 @@ from .admin import password_digest
 
 
 def load_settings(directory):
+    """Load enabled administration settings, returning None when absent or disabled.
+
+    Malformed enabled configuration raises ValueError rather than opening a
+    listener with inferred credentials or ports.
+    """
     path = directory / 'admin/config.json'
     if not path.exists():
         return None
@@ -30,6 +35,11 @@ def load_settings(directory):
 
 
 def configure(directory, password, hostname, port=8767):
+    """Validate settings, preserve existing TLS files and atomically save a new hash.
+
+    New credentials and certificates are private to the kiosk user. A password
+    change replaces the salt and hash without rotating an existing certificate.
+    """
     if not 12 <= len(password) <= 1024:
         raise ValueError('Use an administrator password of 12–1024 characters.')
     try:
@@ -71,6 +81,7 @@ def configure(directory, password, hostname, port=8767):
 
 
 def main():
+    """Configure or disable remote administration using the current user's data."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, default=Path.home() / '.local/share/foxoe/data')
     parser.add_argument('--hostname', default=socket.gethostname())

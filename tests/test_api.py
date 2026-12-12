@@ -1,3 +1,4 @@
+"""Exercise the local HTTP and WebSocket boundaries with isolated application state."""
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -7,12 +8,14 @@ from foxoe.server import ORIGIN, create_app
 
 @pytest.fixture
 def api(tmp_path):
+    """Yield a loopback-origin client and app backed by temporary data without USB."""
     app = create_app(tmp_path, hardware=False)
     with TestClient(app, base_url=ORIGIN) as client:
         yield client, app
 
 
 def test_cross_origin_and_rebinding_denied(api):
+    """Reject foreign browser origins and hosts that could bypass the loopback boundary."""
     client, app = api
     assert client.get("/api/state", headers={"host": "attacker.example"}).status_code == 400
     assert client.post("/api/pair", headers={"origin": "https://attacker.example"}).status_code == 403
@@ -22,6 +25,7 @@ def test_cross_origin_and_rebinding_denied(api):
 
 
 def test_health_identifies_the_running_release_and_keeps_local_boundary(api):
+    """Check health identity while retaining host and origin restrictions."""
     import os
     from foxoe.server import ROOT
     client, _ = api
@@ -31,6 +35,7 @@ def test_health_identifies_the_running_release_and_keeps_local_boundary(api):
 
 
 def test_invalid_save_conflict_and_recovery(api):
+    """Keep configuration intact after validation failures and stale-revision saves."""
     client, _ = api
     original = client.get("/api/config").json()
     headers = {"origin": ORIGIN}
@@ -43,6 +48,7 @@ def test_invalid_save_conflict_and_recovery(api):
 
 
 def test_bridge_authentication_and_disconnect_cleanup(api):
+    """Require the pairing credential and release browser ownership after disconnect."""
     client, app = api
     headers = {"origin": "chrome-extension://test-extension"}
     with client.websocket_connect("ws://127.0.0.1:8765/bridge", headers=headers) as socket:
@@ -62,6 +68,7 @@ def test_bridge_authentication_and_disconnect_cleanup(api):
 
 
 def test_malformed_bridge_message_then_valid_ping(api):
+    """Return an error for bad JSON while allowing a later valid bridge request."""
     client, app = api
     with client.websocket_connect("ws://127.0.0.1:8765/bridge", headers={"origin": "chrome-extension://test"}) as socket:
         socket.send_json({"token": app.state.store.token})
@@ -74,6 +81,7 @@ def test_malformed_bridge_message_then_valid_ping(api):
 
 
 def test_regular_page_cannot_open_bridge(api):
+    """Reject browser pages that attempt to impersonate the extension WebSocket client."""
     client, _ = api
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("ws://127.0.0.1:8765/bridge", headers={"origin": ORIGIN}):
@@ -81,6 +89,7 @@ def test_regular_page_cannot_open_bridge(api):
 
 
 def test_dashboard_saves_text_only_launchers_and_rejects_bad_sizes(api):
+    """Persist null icons and valid text sizes while rejecting invalid renderer inputs."""
     client, _ = api
     config = client.get('/api/config').json()
     config['apps'][0].update(icon=None, textSize=32)
@@ -96,6 +105,7 @@ def test_dashboard_saves_text_only_launchers_and_rejects_bad_sizes(api):
 
 
 def test_generated_sprite_served_as_svg_without_path_traversal(api):
+    """Serve the icon sprite with the correct media type and reject filesystem traversal."""
     client, _ = api
     response = client.get('/heroicons.svg')
     assert response.status_code == 200

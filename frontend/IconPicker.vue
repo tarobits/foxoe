@@ -1,3 +1,4 @@
+<!-- Search catalog names without losing the current selection; null explicitly selects no icon. -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import Icon from './Icon.vue';

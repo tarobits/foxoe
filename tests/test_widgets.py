@@ -1,3 +1,4 @@
+"""Cover grid migration, composed widget validation and atomic configuration recovery."""
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from foxoe.server import create_app
 
 
 def legacy_database(path, invalid=False):
+    """Create a pre-gridVersion database and optional invalid coordinates for migration tests."""
     path.mkdir(exist_ok=True)
     # Existing installations already have credentials; isolate the migration
     # concurrency test from first-install credential creation.
@@ -30,6 +32,7 @@ def legacy_database(path, invalid=False):
 
 
 def test_grid_migration_preserves_layout_once_even_with_concurrent_starts(tmp_path):
+    """Serialize migration so concurrent startup doubles legacy coordinates only once."""
     original = legacy_database(tmp_path)
     with ThreadPoolExecutor(max_workers=2) as pool:
         stores = list(pool.map(Store, [tmp_path, tmp_path]))
@@ -46,6 +49,7 @@ def test_grid_migration_preserves_layout_once_even_with_concurrent_starts(tmp_pa
 
 
 def test_invalid_migration_leaves_original_data_and_allows_recovery(tmp_path):
+    """Roll back invalid migration input and successfully reopen after correcting its cause."""
     original = legacy_database(tmp_path, invalid=True)
     with pytest.raises(ValueError):
         Store(tmp_path)
@@ -57,6 +61,7 @@ def test_invalid_migration_leaves_original_data_and_allows_recovery(tmp_path):
 
 
 def test_widget_layout_styles_and_rule_values_round_trip(tmp_path):
+    """Persist composed layout tracks, appearance and typed rule values."""
     item = WidgetItem(id='status', kind='icon', icon='user', textColor='#ff0000', fontSize=24,
                       rules=[WidgetRule(path='load1', operator='gt', value=2, target='iconColor', color='#00ff00')])
     widget = Widget(id='custom', kind='layout', columns=[2, 1], rows=[1, 3], items=[item], backgroundColor='#112233')
@@ -79,11 +84,13 @@ def test_widget_layout_styles_and_rule_values_round_trip(tmp_path):
     {'rules': [{}] * 17},
 ])
 def test_widget_rejects_unsafe_or_invalid_layouts(changes):
+    """Reject malformed geometry, styling and nested widget definitions."""
     with pytest.raises(ValidationError):
         Widget(id='bad', **changes)
 
 
 def test_config_rejects_missing_element_and_rule_sources():
+    """Require configured sources for widget values and conditional rules."""
     for widget in [Widget(id='a', kind='layout', items=[WidgetItem(id='child', source='missing')]),
                    Widget(id='a', rules=[WidgetRule(source='missing')]),
                    Widget(id='a', kind='layout', items=[WidgetItem(id='child', kind='text', rules=[WidgetRule(source='missing')])])]:
@@ -92,6 +99,7 @@ def test_config_rejects_missing_element_and_rule_sources():
 
 
 def test_failed_widget_save_is_atomic_and_next_valid_save_works(tmp_path):
+    """Keep saved state after an invalid edit and allow the next valid update."""
     app = create_app(tmp_path, hardware=False)
     with TestClient(app, base_url='http://127.0.0.1:8765') as client:
         before = client.get('/api/config').json()
@@ -104,6 +112,7 @@ def test_failed_widget_save_is_atomic_and_next_valid_save_works(tmp_path):
 
 
 def test_item_overlap_is_opt_in_and_never_disables_other_validation():
+    """Permit overlap only explicitly while retaining bounds and identity checks."""
     value = {'id': 'layout', 'kind': 'layout', 'items': [{'id': 'a'}, {'id': 'b'}]}
     with pytest.raises(ValidationError):
         Widget(**value)
@@ -120,6 +129,7 @@ def test_item_overlap_is_opt_in_and_never_disables_other_validation():
 
 
 def test_disabling_item_overlap_is_atomic_and_can_recover(tmp_path):
+    """Reject disabling overlap on colliding items until their positions are corrected."""
     with TestClient(create_app(tmp_path, hardware=False), base_url='http://127.0.0.1:8765') as client:
         headers = {'origin': 'http://127.0.0.1:8765'}
         config = client.get('/api/config').json()
@@ -137,10 +147,12 @@ def test_disabling_item_overlap_is_atomic_and_can_recover(tmp_path):
 
 
 def comparison(source='system'):
+    """Create a valid condition leaf for nested rule-tree fixtures."""
     return {'kind': 'comparison', 'source': source, 'path': 'ready', 'operator': 'eq', 'value': True}
 
 
 def test_title_visibility_defaults_round_trip_and_invalid_save_recovery(tmp_path):
+    """Keep title text independent from its strict, persisted visibility setting."""
     assert Widget(id='legacy', title='Existing title').showTitle is True
     assert WidgetItem(id='legacy').showTitle is True
     for value in ['false', 0, 1, None, {}]:
@@ -167,6 +179,7 @@ def test_title_visibility_defaults_round_trip_and_invalid_save_recovery(tmp_path
 
 
 def combined_condition():
+    """Build an OR tree containing a conjunction and a negated comparison."""
     return {'kind': 'or', 'children': [
         {'kind': 'and', 'children': [comparison(), comparison()]},
         {**comparison(), 'negate': True},
@@ -174,8 +187,9 @@ def combined_condition():
 
 
 def test_combined_conditions_round_trip_and_legacy_rules_still_load(tmp_path):
+    """Preserve nested conditions alongside the legacy single-comparison representation."""
     legacy = WidgetRule(path='ready', value=True)
-    combined = WidgetRule(condition=combined_condition(), target='visible', visible=False)
+    combined = WidgetRule.model_validate({'condition': combined_condition(), 'target': 'visible', 'visible': False})
     store = Store(tmp_path)
     config = store.load()
     config.widgets = [Widget(id='grouped', kind='layout', rules=[legacy], items=[
@@ -197,30 +211,33 @@ def test_combined_conditions_round_trip_and_legacy_rules_still_load(tmp_path):
     {'kind': 'or', 'children': [{'kind': 'and', 'children': [comparison()]}] * 16},
 ])
 def test_combined_condition_rejects_malformed_input(condition):
+    """Reject malformed discriminators, operands and group structures."""
     with pytest.raises(ValidationError):
-        WidgetRule(condition=condition)
+        WidgetRule.model_validate({'condition': condition})
 
 
 def test_condition_depth_and_total_node_limits():
+    """Enforce exact tree bounds and terminate safely on cyclic Python input."""
     tree = comparison()
     for _ in range(4):
         tree = {'kind': 'and', 'children': [tree]}
-    WidgetRule(condition=tree)
+    WidgetRule.model_validate({'condition': tree})
     with pytest.raises(ValidationError, match='condition_too_complex'):
-        WidgetRule(condition={'kind': 'and', 'children': [tree]})
+        WidgetRule.model_validate({'condition': {'kind': 'and', 'children': [tree]}})
     cyclic = {'kind': 'and', 'children': []}
     cyclic['children'].append(cyclic)
     with pytest.raises(ValidationError, match='condition_too_complex'):
-        WidgetRule(condition=cyclic)
+        WidgetRule.model_validate({'condition': cyclic})
     # Root + 15 two-node groups + one leaf = exactly 32 nodes.
     maximum = {'kind': 'or', 'children': [{'kind': 'and', 'children': [comparison()]} for _ in range(15)] + [comparison()]}
-    WidgetRule(condition=maximum)
+    WidgetRule.model_validate({'condition': maximum})
     maximum['children'][-1] = {'kind': 'and', 'children': [comparison()]}
     with pytest.raises(ValidationError, match='condition_too_complex'):
-        WidgetRule(condition=maximum)
+        WidgetRule.model_validate({'condition': maximum})
 
 
 def test_nested_source_validation_failed_save_and_recovery(tmp_path):
+    """Validate source references at every rule depth without damaging saved configuration."""
     with TestClient(create_app(tmp_path, hardware=False), base_url='http://127.0.0.1:8765') as client:
         headers = {'origin': 'http://127.0.0.1:8765'}
         before = client.get('/api/config').json()
@@ -233,7 +250,7 @@ def test_nested_source_validation_failed_save_and_recovery(tmp_path):
         # The same nested references are checked on individual items.
         with pytest.raises(ValidationError, match='unknown_rule_source'):
             Configuration(widgets=[Widget(id='custom', kind='layout', items=[
-                WidgetItem(id='child', kind='text', rules=[WidgetRule(condition=tree)])])])
+                WidgetItem(id='child', kind='text', rules=[WidgetRule.model_validate({'condition': tree})])])])
         tree['children'][0]['children'][1]['source'] = 'system'
         assert client.put('/api/config', json=changed, headers=headers).status_code == 200
         saved = client.get('/api/config').json()

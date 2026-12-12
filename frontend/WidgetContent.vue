@@ -1,3 +1,4 @@
+<!-- Render either one value or a composed track grid; editing reveals rule-hidden items without changing their saved visibility. -->
 <script setup lang="ts">
 import WidgetValue from './WidgetValue.vue';
 import type { Widget, DataEntry } from './types';

@@ -1,3 +1,4 @@
+"""Exercise app registration, scoped credentials, raster limits and transactional recovery."""
 import base64
 import io
 import secrets
@@ -12,12 +13,14 @@ from foxoe.server import create_app
 
 
 def png(size=(120, 80)):
+    """Create an in-memory PNG data URL without external artwork or filesystem dependencies."""
     file = io.BytesIO()
     Image.new('RGB', size, '#4f46e5').save(file, 'PNG')
     return 'data:image/png;base64,' + base64.b64encode(file.getvalue()).decode()
 
 
 def manifest(app_id='printer'):
+    """Build a valid printer manifest with one owned image and reusable screen."""
     return {'id': app_id, 'name': 'Printer', 'url': 'https://printer.example/app', 'icon': 'printer',
             'image': 'logo', 'images': {'logo': png()},
             'screens': [{'id': 'main', 'buttons': [{'id': 'print', 'label': 'Print', 'image': 'logo'}]}]}
@@ -25,12 +28,14 @@ def manifest(app_id='printer'):
 
 @pytest.fixture
 def registration(tmp_path):
+    """Yield the isolated registration surface and its local application state."""
     local = create_app(tmp_path, hardware=False)
     with TestClient(local.state.registration) as client:
         yield client, local
 
 
 def test_setup_credential_registers_but_cannot_overwrite_existing_apps(registration):
+    """Separate one-time creation authority from the returned app-specific update credential."""
     client, local = registration
     assert client.post('/v1/apps', json=manifest()).status_code == 401
     headers = {'Authorization': 'Bearer ' + local.state.store.registration_token}
@@ -49,6 +54,7 @@ def test_setup_credential_registers_but_cannot_overwrite_existing_apps(registrat
 
 
 def test_app_keys_are_scoped_and_removal_revokes_them(registration):
+    """Prevent cross-app updates and revoke credentials when an app leaves configuration."""
     client, local = registration
     headers = {'Authorization': 'Bearer ' + local.state.store.registration_token}
     key = client.post('/v1/apps', json=manifest(), headers=headers).json()['appCredential']
@@ -74,6 +80,7 @@ def test_app_keys_are_scoped_and_removal_revokes_them(registration):
     {'screens': [{'id': 'main', 'buttons': [{'id': 'x', 'label': 'X', 'textSize': 7}]}]},
 ])
 def test_invalid_registration_is_atomic_and_next_request_succeeds(registration, change):
+    """Reject malformed manifests without persisting partial apps or blocking valid retries."""
     client, local = registration
     headers = {'Authorization': 'Bearer ' + local.state.store.registration_token}
     previous = local.state.store.load().model_dump()
@@ -83,6 +90,7 @@ def test_invalid_registration_is_atomic_and_next_request_succeeds(registration, 
 
 
 def test_network_surface_excludes_kiosk_administration(registration):
+    """Keep local administration routes unavailable and release capacity after oversized bodies."""
     client, local = registration
     headers = {'Authorization': 'Bearer ' + local.state.store.registration_token}
     for path in ['/', '/api/health', '/api/config', '/api/pair', '/api/registration-token', '/bridge']:
@@ -93,6 +101,7 @@ def test_network_surface_excludes_kiosk_administration(registration):
 
 
 def test_image_limits_and_format_validation():
+    """Normalize permitted raster images and reject invalid, remote or oversized image input."""
     digest, data = normalize_image(png())
     assert len(digest) == 64
     assert Image.open(io.BytesIO(data)).size == (72, 72)
@@ -102,9 +111,11 @@ def test_image_limits_and_format_validation():
 
 
 def test_concurrent_duplicate_registration_does_not_replace_first(registration):
+    """Serialize competing creations so one credential wins and no duplicate app is stored."""
     _, local = registration
     app, assets = prepare_manifest(Manifest.model_validate(manifest()))
     def attempt(_):
+        """Race one creation and classify the expected duplicate-app failure."""
         try:
             local.state.store.register(app, assets, secrets.token_urlsafe(32))
             return 'created'
@@ -117,6 +128,7 @@ def test_concurrent_duplicate_registration_does_not_replace_first(registration):
 
 
 def test_registered_screens_images_and_stale_context(registration):
+    """Resolve owned screen images while rejecting foreign images and retired documents."""
     client, local = registration
     client.post('/v1/apps', json=manifest(), headers={'Authorization': 'Bearer ' + local.state.store.registration_token})
     controller = local.state.controller
@@ -142,6 +154,7 @@ def test_registered_screens_images_and_stale_context(registration):
 
 
 def test_revocation_between_authorization_and_commit_cannot_overwrite_new_owner(registration):
+    """Recheck credentials under the write lock after removal and re-registration."""
     _, local = registration
     store = local.state.store
     app, assets = prepare_manifest(Manifest.model_validate(manifest()))
@@ -161,6 +174,7 @@ def test_revocation_between_authorization_and_commit_cannot_overwrite_new_owner(
 
 
 def test_registration_preserves_null_icons_sizes_and_updates_after_restart(registration):
+    """Round-trip key styles and allow valid credential updates after failed edits."""
     from foxoe.store import Store
     client, local = registration
     value = {**manifest(), 'icon': None, 'image': None, 'textSize': 28, 'backgroundColor': '#123456', 'textColor': '#fedcba', 'iconColor': '#abcdef',

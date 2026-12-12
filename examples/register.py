@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 
 def main():
+    """Register the supplied manifest over verified HTTPS and privately save its credential."""
     parser = argparse.ArgumentParser()
     parser.add_argument('manifest')
     parser.add_argument('credential_file')

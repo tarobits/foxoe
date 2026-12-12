@@ -1,3 +1,4 @@
+<!-- Edit one condition-tree node using shared depth and total-node budgets; emit replacements rather than mutating the input node. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Condition, ComparisonFields, Source, DataEntry } from './types';
@@ -9,16 +10,21 @@ const emit = defineEmits<{ 'update:modelValue': [value: Condition]; remove: [] }
 const node = computed(() => props.modelValue);
 const operators: ComparisonFields['operator'][] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists', 'missing', 'truthy', 'falsy'];
 const unary = ['exists', 'missing', 'truthy', 'falsy'];
+/** Emit a shallow replacement while retaining fields unaffected by the edit. */
 function update(change: object) { emit('update:modelValue', { ...node.value, ...change } as Condition); }
+/** Create a valid empty comparison leaf for a new rule branch. */
 function blank(): Condition { return { kind: 'comparison', source: 'system', path: '', operator: 'eq', value: '' }; }
+/** Promote a leaf to an AND group only when depth and node capacity permit both children. */
 function wrap() {
   if (node.value.kind !== 'comparison' || props.depth >= 4 || props.remaining < 2) return;
   emit('update:modelValue', { kind: 'and', children: [node.value, blank()] });
 }
+/** Append a comparison or subgroup while enforcing child-count and nesting limits. */
 function add(group = false) {
   if (node.value.kind === 'comparison' || props.depth >= (group ? 3 : 4) || props.remaining < (group ? 2 : 1) || node.value.children.length >= 16) return;
   update({ children: [...node.value.children, group ? { kind: 'and', children: [blank()] } : blank()] });
 }
+/** Replace or remove one child without permitting an empty group. */
 function replace(index: number, value?: Condition) {
   if (node.value.kind === 'comparison') return;
   const children = [...node.value.children];
@@ -26,11 +32,13 @@ function replace(index: number, value?: Condition) {
   else { if (children.length === 1) return; children.splice(index, 1); }
   update({ children });
 }
+/** Collapse a single-child group and combine both negation flags without changing its truth value. */
 function ungroup() {
   if (node.value.kind === 'comparison' || node.value.children.length !== 1) return;
   const child = node.value.children[0]!;
   emit('update:modelValue', { ...child, negate: !!node.value.negate !== !!child.negate });
 }
+/** Reset the comparison operand to a valid default for the selected value type. */
 function setType(event: Event) {
   const type = (event.target as HTMLSelectElement).value;
   update({ value: type === 'number' ? 0 : type === 'boolean' ? true : type === 'null' ? null : '' });

@@ -11,7 +11,9 @@ TEXT = {
 
 
 class Controller:
+    """Own browser context, layout state and the generation used to reject stale keys."""
     def __init__(self, config: Configuration, origin: str):
+        """Start disconnected with no document, layouts or held keys."""
         self.config = config
         self.origin = origin
         self.owner: str | None = None
@@ -26,12 +28,17 @@ class Controller:
         self.device_enabled = True
 
     def set_device_enabled(self, enabled: bool):
+        """Change runtime deck power and invalidate presses from the previous state."""
         if enabled != self.device_enabled:
             self.device_enabled = enabled
             self.generation += 1
             self.held.clear()
 
     def connect(self, owner: str) -> asyncio.Queue:
+        """Grant the single browser lease and return its bounded outbound event queue.
+
+        Raises ValueError if another browser already owns the controller.
+        """
         if self.owner is not None:
             raise ValueError("bridge_busy")
         self.owner = owner
@@ -40,19 +47,26 @@ class Controller:
         return self.queue
 
     def disconnect(self, owner: str):
+        """Release state only when the caller owns the current browser lease."""
         if self.owner == owner:
             self.owner = None
             self.queue = None
             self.invalidate()
 
     def invalidate(self):
+        """Discard document and layouts and advance the input generation."""
         self.document = None
         self.app_id = None
         self.home = False
         self.stack = []
         self.generation += 1
 
-    def context(self, owner: str, document: str, url: str):
+    def context(self, owner: str, document: object, url: object):
+        """Replace browser context after checking ownership and untrusted field types.
+
+        Invalid context clears the previous document first so stale controls cannot
+        remain active when navigation cannot be identified.
+        """
         self.check_owner(owner)
         self.invalidate()
         if not isinstance(document, str) or not 1 <= len(document) <= 128:
@@ -64,10 +78,16 @@ class Controller:
         self.app_id = next((app.id for app in self.config.apps if matches_app(url, app.url, self.origin)), None)
 
     def check_owner(self, owner: str):
+        """Reject operations from a connection that no longer owns the browser lease."""
         if owner != self.owner:
             raise ValueError("not_owner")
 
-    def layout(self, owner: str, document: str, operation: str, value: Any):
+    def layout(self, owner: str, document: object, operation: object, value: Any):
+        """Validate and apply a layout operation for the active application's document.
+
+        Updates and pushes validate before replacing the current stack. Image
+        references must belong to the registered app; pushes cannot exceed eight.
+        """
         self.check_owner(owner)
         if document != self.document or not self.app_id:
             raise ValueError("inactive_document")
@@ -110,11 +130,13 @@ class Controller:
         self.generation += 1
 
     def configure(self, config: Configuration):
+        """Replace saved configuration, invalidate live controls and notify the browser."""
         self.config = config
         self.invalidate()
         self.emit({"type": "configuration", "config": config.model_dump()})
 
     def emit(self, event: dict):
+        """Enqueue an event, disconnecting an owner whose queue cannot keep up."""
         if self.queue is None:
             return
         try:
@@ -127,18 +149,19 @@ class Controller:
                 self.disconnect(owner)
 
     def buttons(self) -> list[dict | None]:
+        """Build fifteen device slots with resolved image digests and reserved Home."""
         text = TEXT[self.config.locale]
         result: list[dict | None] = [None] * 15
         if self.home and self.owner:
             for index, app in enumerate(self.config.apps):
                 result[index] = {"id": app.id, "label": app.name, "icon": app.icon, "textSize": app.textSize,
                                  "iconColor": app.iconColor, "textColor": app.textColor, "backgroundColor": app.backgroundColor,
-                                 "image": app.images.get(app.image), "kind": "launch", "disabled": False}
+                                 "image": app.images.get(app.image) if app.image is not None else None, "kind": "launch", "disabled": False}
         elif self.app_id and self.stack:
             app = next(app for app in self.config.apps if app.id == self.app_id)
             for index, button in enumerate(self.stack[-1].buttons):
                 if button:
-                    result[index] = {**button.model_dump(), "image": app.images.get(button.image), "kind": "action"}
+                    result[index] = {**button.model_dump(), "image": app.images.get(button.image) if button.image is not None else None, "kind": "action"}
         elif self.document and self.owner:
             result[0] = {"id": "back", "label": text["back"], "icon": "back", "kind": "browser", "disabled": False}
             result[1] = {"id": "reload", "label": text["reload"], "icon": "reload", "kind": "browser", "disabled": False}
@@ -146,6 +169,7 @@ class Controller:
         return result
 
     def press(self, index: int, down: bool, generation: int):
+        """Route a fresh key-down once, ignoring disabled, stale and repeated input."""
         if not self.device_enabled:
             return
         if not down:
@@ -165,6 +189,7 @@ class Controller:
         self.emit(event)
 
     def state(self):
+        """Return the browser and device state needed by local status and previews."""
         return {"connected": bool(self.owner), "device": self.device, "activeApp": self.app_id,
                 "deviceEnabled": self.device_enabled,
                 "home": self.home, "generation": self.generation, "configRevision": self.config.revision, "buttons": self.buttons()}

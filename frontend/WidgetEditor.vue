@@ -1,3 +1,4 @@
+<!-- Edit content, appearance and rules on a detached widget draft, including bounded composed-item placement. -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { Widget, WidgetItem, Source, DataEntry } from './types';
@@ -18,12 +19,14 @@ const target = computed(() => item.value || props.widget);
 const requiresTextContent = computed(() => target.value.rules.some(rule => rule.actions?.some(action => action.target === 'text')));
 const requiresIconContent = computed(() => target.value.rules.some(rule => rule.actions?.some(action => action.target === 'icon')));
 const formulaError = computed(() => target.value.formula?.trim() ? evaluateFormula(target.value.formula.trim(), readPath(props.data[target.value.source]?.value, target.value.path), props.data[target.value.source]?.value).error : null);
+/** Keep draft text and native form validity synchronized with the shared formula parser. */
 function changeFormula(event: Event) {
   const input = event.target as HTMLInputElement;
   target.value.formula = input.value;
   try { if (input.value.trim()) parseFormula(input.value.trim()); input.setCustomValidity(''); }
   catch { input.setCustomValidity(t('invalidFormula')); }
 }
+/** Insert a bounded leaf item into available track space and select its content controls. */
 function addItem() {
   if (props.widget.items.length >= 24) return;
   const item: WidgetItem = { id: `item-${crypto.randomUUID().slice(0, 8)}`, kind: 'text', title: '', text: '', source: 'system', path: '', itemPath: '', unit: '', icon: 'window', row: 0, column: 0, rowSpan: 1, columnSpan: 1, rules: [], align: 'left' };
@@ -31,13 +34,16 @@ function addItem() {
   if (candidate) { props.widget.items.push(candidate); selected.value = candidate.id; tab.value = 'content'; }
 }
 const hasSpace = computed(() => props.widget.items.length < 24 && firstItemSpace({ id: '', rowSpan: 1, columnSpan: 1 }, props.widget) !== null);
+/** Remove the selected draft item and return editing to the whole widget. */
 function removeItem() {
   props.widget.items = props.widget.items.filter(item => item.id !== selected.value); selected.value = '';
 }
+/** Permit removing only an unused final track while keeping at least one track. */
 function canRemoveTrack(axis: 'rows' | 'columns') {
   const count = props.widget[axis].length;
   return count > 1 && props.widget.items.every(item => axis === 'rows' ? item.row + item.rowSpan < count : item.column + item.columnSpan < count);
 }
+/** Append a legacy-compatible comparison initialized from the selected content's source. */
 function addRule() {
   target.value.rules.push({ source: target.value.source, path: target.value.path, operator: 'eq', value: '', target: 'textColor', color: '#4ade80', visible: true });
 }

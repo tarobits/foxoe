@@ -1,3 +1,4 @@
+<!-- Render escaped leaf content, typed source values and formula results with rule overrides and observer-driven text fitting. -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { WidgetElement, DataEntry } from './types';

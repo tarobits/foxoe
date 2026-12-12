@@ -13,6 +13,7 @@ from foxoe.server import create_app
 
 
 def test_https_registration_listener_isolated_and_shutdown_cleans_up(tmp_path):
+    """Verify real TLS registration isolation, certificate trust and listener shutdown."""
     cert = tmp_path / 'test-cert.pem'
     key = tmp_path / 'test-key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -20,6 +21,7 @@ def test_https_registration_listener_isolated_and_shutdown_cleans_up(tmp_path):
                     '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
 
     async def scenario():
+        """Run local and TLS servers on temporary ports and close all owned resources."""
         app = create_app(tmp_path / 'data', hardware=False)
         sockets = []
         for _ in range(2):

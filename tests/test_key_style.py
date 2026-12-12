@@ -1,3 +1,4 @@
+"""Keep key appearance validation and live updates consistent with saved launcher settings."""
 import pytest
 from pydantic import ValidationError
 
@@ -6,12 +7,15 @@ from foxoe.controller import Controller
 
 
 def test_null_icon_and_text_size_survive_launcher_and_live_updates():
+    """Preserve text-only keys while rejecting invalid updates without changing the layout."""
     app = Application(id='app', name='Text', url='https://example.test', icon=None, textSize=24)
     controller = Controller(Configuration(apps=[app]), 'http://127.0.0.1:8765')
     controller.connect('browser')
     controller.context('browser', 'home', 'http://127.0.0.1:8765/')
-    assert controller.buttons()[0]['icon'] is None
-    assert controller.buttons()[0]['textSize'] == 24
+    launcher = controller.buttons()[0]
+    assert launcher is not None
+    assert launcher['icon'] is None
+    assert launcher['textSize'] == 24
     controller.context('browser', 'doc', app.url)
     controller.layout('browser', 'doc', 'show', {'id': 'main', 'buttons': [{'id': 'a', 'label': '42', 'icon': None, 'textSize': 32}]})
     before = controller.state()
@@ -20,13 +24,16 @@ def test_null_icon_and_text_size_survive_launcher_and_live_updates():
             controller.layout('browser', 'doc', 'update', {'id': 'a', 'changes': changes})
         assert controller.state() == before
     controller.layout('browser', 'doc', 'update', {'id': 'a', 'changes': {'icon': 'user', 'textSize': 8}})
-    assert controller.buttons()[0]['icon'] == 'user'
-    assert controller.buttons()[0]['textSize'] == 8
-    assert controller.buttons()[14]['icon'] == 'home'
+    action, home = controller.buttons()[0], controller.buttons()[14]
+    assert action is not None and home is not None
+    assert action['icon'] == 'user'
+    assert action['textSize'] == 8
+    assert home['icon'] == 'home'
 
 
 @pytest.mark.parametrize('size', [None, True, False, 7, 33, -100, 1e10, 14.5, '14', {}, []])
 def test_invalid_text_sizes_rejected(size):
+    """Reject coercible, fractional and out-of-range font sizes on apps and actions."""
     with pytest.raises(ValidationError):
         Button(id='a', label='A', textSize=size)
     with pytest.raises(ValidationError):
@@ -34,6 +41,7 @@ def test_invalid_text_sizes_rejected(size):
 
 
 def test_omitted_style_preserves_defaults():
+    """Retain the window icon and fourteen-pixel text when no style is supplied."""
     button = Button(id='a', label='A')
     assert button.icon == 'window'
     assert button.textSize == 14
@@ -41,11 +49,13 @@ def test_omitted_style_preserves_defaults():
 
 @pytest.mark.parametrize('field', ['iconColor', 'textColor', 'backgroundColor'])
 def test_color_validation_and_atomic_updates(field):
-    app = Application(id='app', name='App', url='https://example.test', **{field: '#12aBcF'})
+    """Accept full hex colors and clearing while preserving state after malformed updates."""
+    app = Application.model_validate({'id': 'app', 'name': 'App', 'url': 'https://example.test', field: '#12aBcF'})
     controller = Controller(Configuration(apps=[app]), 'http://127.0.0.1:8765')
     controller.connect('browser')
     controller.context('browser', 'home', 'http://127.0.0.1:8765/')
-    assert controller.buttons()[0][field] == '#12aBcF'
+    launcher = controller.buttons()[0]
+    assert launcher is not None and launcher[field] == '#12aBcF'
     controller.context('browser', 'doc', app.url)
     controller.layout('browser', 'doc', 'show', {'id': 'main', 'buttons': [{'id': 'a', 'label': 'A', field: '#123456'}]})
     before = controller.state()
@@ -54,4 +64,5 @@ def test_color_validation_and_atomic_updates(field):
             controller.layout('browser', 'doc', 'update', {'id': 'a', 'changes': {field: invalid}})
         assert controller.state() == before
     controller.layout('browser', 'doc', 'update', {'id': 'a', 'changes': {field: None}})
-    assert controller.buttons()[0][field] is None
+    action = controller.buttons()[0]
+    assert action is not None and action[field] is None

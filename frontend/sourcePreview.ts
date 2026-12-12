@@ -1,14 +1,18 @@
+/** Own a draft source preview request without changing saved configuration or polling state. */
 import { onScopeDispose, ref, watch } from 'vue';
 import type { DataEntry, Source } from './types';
 
+/** Expose preview state and actions; draft changes and scope disposal cancel active work. */
 export function useSourcePreview(source: () => Source, expired: () => void, request = fetch) {
   const open = ref(false), busy = ref(false), error = ref('');
   const result = ref<DataEntry>();
   let active: AbortController | undefined;
+  /** Abort the active request and retire its identity before clearing preview state. */
   function close() {
     active?.abort(); active = undefined;
     open.value = false; busy.value = false; error.value = ''; result.value = undefined;
   }
+  /** Fetch the current draft and ignore stale responses, including responses finishing after JSON parsing. */
   async function refresh() {
     if (busy.value) return;
     const controller = new AbortController();

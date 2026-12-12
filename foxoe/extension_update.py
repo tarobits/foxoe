@@ -5,6 +5,11 @@ import re
 
 def ready_build(root):
     # ROOT is releases/<id>. A source checkout has no matching managed layout.
+    """Return the installed extension fingerprint only for a completed managed release.
+
+    Source checkouts, pending activations, mismatched fingerprints and unreadable
+    markers return None so the browser is not told to reload incomplete files.
+    """
     runtime = root.parent.parent
     try:
         if (runtime / 'pending.json').exists() or (runtime / 'current').resolve() != root:

@@ -1,3 +1,4 @@
+"""Validate conditional display actions and their persistence through failed saves."""
 import json
 
 import pytest
@@ -17,12 +18,14 @@ from foxoe.store import Store
     [{'target':'icon','icon':'user','text':'unexpected'}],
     [{'target':'visible','visible':True}]*17])
 def test_invalid_rule_actions_are_rejected(actions):
+    """Reject unknown targets, wrong value types, extraneous fields and excessive actions."""
     with pytest.raises(ValidationError):
         WidgetRule(actions=actions)
 
 
 def test_text_actions_require_text_or_value_content():
-    rule = WidgetRule(actions=[{'target':'text','text':''}])
+    """Allow text replacement only on content whose displayed value can be replaced."""
+    rule = WidgetRule.model_validate({'actions': [{'target':'text','text':''}]})
     for model in (Widget, WidgetItem):
         for kind in ('text','value'):
             model(id='sample',kind=kind,rules=[rule])
@@ -30,10 +33,12 @@ def test_text_actions_require_text_or_value_content():
             with pytest.raises(ValidationError,match='text_action_requires'):
                 model(id='sample',kind=kind,rules=[rule])
     assert WidgetRule().actions is None
-    assert len(WidgetRule(actions=[{'target':'visible','visible':True}]*16).actions)==16
+    actions = WidgetRule.model_validate({'actions': [{'target':'visible','visible':True}]*16}).actions
+    assert actions is not None and len(actions)==16
 
 
 def test_multiple_actions_round_trip_and_failed_save_recovers(tmp_path):
+    """Persist ordered action lists and retain the saved version after an invalid edit."""
     with TestClient(create_app(tmp_path,hardware=False),base_url='http://127.0.0.1:8765') as client:
         headers={'origin':'http://127.0.0.1:8765'}
         config=client.get('/api/config').json()
@@ -42,7 +47,9 @@ def test_multiple_actions_round_trip_and_failed_save_recovers(tmp_path):
         config['widgets'][1]['rules']=[{'source':'system','path':'load1','operator':'gte','value':0,'actions':actions}]
         assert client.put('/api/config',json=config,headers=headers).status_code==200
         saved=client.get('/api/config').json()
-        assert [a.model_dump() for a in Store(tmp_path).load().widgets[1].rules[0].actions]==actions
+        stored_actions = Store(tmp_path).load().widgets[1].rules[0].actions
+        assert stored_actions is not None
+        assert [a.model_dump() for a in stored_actions]==actions
         invalid=json.loads(json.dumps(saved)); invalid['widgets'][1]['rules'][0]['actions'][1]['target']='__proto__'
         assert client.put('/api/config',json=invalid,headers=headers).status_code==422
         assert client.get('/api/config').json()==saved
@@ -51,8 +58,9 @@ def test_multiple_actions_round_trip_and_failed_save_recovers(tmp_path):
 
 
 def test_icon_actions_require_icon_content():
+    """Restrict icon replacement to icon content while permitting explicit removal."""
     for icon in ('user','foxoe',None):
-        rule=WidgetRule(actions=[{'target':'icon','icon':icon}])
+        rule=WidgetRule.model_validate({'actions': [{'target':'icon','icon':icon}]})
         for model in (Widget,WidgetItem):
             model(id='sample',kind='icon',rules=[rule])
             for kind in ('text','value','clock','list'):
@@ -63,18 +71,23 @@ def test_icon_actions_require_icon_content():
 
 
 def test_icon_actions_round_trip_on_nested_items_and_recover_after_invalid_save(tmp_path):
+    """Persist nested icon actions and recover after an incompatible content-kind edit."""
     with TestClient(create_app(tmp_path,hardware=False),base_url='http://127.0.0.1:8765') as client:
         headers={'origin':'http://127.0.0.1:8765'}
         config=client.get('/api/config').json()
         actions=[{'target':'icon','icon':'user'},{'target':'iconColor','color':'#00ff00'}]
-        config['widgets']=[Widget(id='layout',kind='layout',items=[WidgetItem(id='symbol',kind='icon',rules=[WidgetRule(actions=actions)])]).model_dump()]
+        config['widgets']=[Widget(id='layout',kind='layout',items=[WidgetItem(id='symbol',kind='icon',rules=[WidgetRule.model_validate({'actions': actions})])]).model_dump()]
         response=client.put('/api/config',json=config,headers=headers)
         assert response.status_code==200
         saved=client.get('/api/config').json()
-        assert [a.model_dump() for a in Store(tmp_path).load().widgets[0].items[0].rules[0].actions]==actions
+        stored_actions = Store(tmp_path).load().widgets[0].items[0].rules[0].actions
+        assert stored_actions is not None
+        assert [a.model_dump() for a in stored_actions]==actions
         invalid=json.loads(json.dumps(saved)); invalid['widgets'][0]['items'][0]['kind']='text'
         assert client.put('/api/config',json=invalid,headers=headers).status_code==422
         assert client.get('/api/config').json()==saved
         saved['widgets'][0]['items'][0]['rules'][0]['actions'][0]['icon']=None
         assert client.put('/api/config',json=saved,headers=headers).status_code==200
-        assert Store(tmp_path).load().widgets[0].items[0].rules[0].actions[0].icon is None
+        stored_actions = Store(tmp_path).load().widgets[0].items[0].rules[0].actions
+        assert stored_actions is not None
+        assert stored_actions[0].target == 'icon' and stored_actions[0].icon is None
