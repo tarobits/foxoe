@@ -7,6 +7,25 @@ GitHub release tags use the `v` prefix, for example `v1.0.0`.
 
 ## [Unreleased]
 
+## [0.1.0-preview.13] - 2026-12-12
+
+### Added
+
+- Installations and updates use a verified release archive containing the dashboard, browser extension, and Stream Deck artwork; Node.js is only needed for an explicit source build.
+- Read-only `--check` previews release selection and prerequisites. Deployment messages can be shown in English or German, and successful deployment history has a configurable retention limit.
+
+### Changed
+
+- Updates prepare and verify assets before activation, retain failed recovery evidence, and prune only recognized successful deployment generations.
+
+### Fixed
+
+- Stream Deck actions restore focus to the selected browser window and continue to reach the active page after the window loses focus.
+
+### Security
+
+- Downloaded release archives are checked against GitHub's digest, release version, source revision, file manifest, and bounded safe archive paths before activation.
+
 ## [0.1.0-preview.12] - 2026-11-25
 
 ### Added
@@ -206,7 +225,8 @@ extension session have not yet been validated on the target setup.
 - English and German interfaces.
 - Raspberry Pi OS/Debian installation and updates from published GitHub releases, with remembered stable/beta channels, data preservation, and recovery after a failed activation.
 
-[Unreleased]: https://github.com/tarobits/foxoe/compare/v0.1.0-preview.12...main
+[Unreleased]: https://github.com/tarobits/foxoe/compare/v0.1.0-preview.13...main
+[0.1.0-preview.13]: https://github.com/tarobits/foxoe/compare/v0.1.0-preview.12...v0.1.0-preview.13
 [0.1.0-preview.12]: https://github.com/tarobits/foxoe/compare/v0.1.0-preview.11...v0.1.0-preview.12
 [0.1.0-preview.11]: https://github.com/tarobits/foxoe/compare/v0.1.0-preview.10...v0.1.0-preview.11
 [0.1.0-preview.10]: https://github.com/tarobits/foxoe/compare/v0.1.0-pre9...v0.1.0-preview.10
